@@ -20,20 +20,20 @@ parameter mutation.
 
 #### 2.1 Functional Requirements
 
-- **FR-1 - Host Transport & Event Loop**: The executive context shall flush
+- **FR-1 — Host Transport & Event Loop**: The executive context shall flush
   bidirectional communication transport and run a persistent event loop
   indefinitely until terminated by an unrecoverable hardware fault, transport
   error or cooperative reset command.
-- **FR-2 - Test Suite Discovery & Case Dispatch**: The ETS executive shall
+- **FR-2 — Test Suite Discovery & Case Dispatch**: The ETS executive shall
   safely reconstruct a static slice of test suite descriptors from raw linker
   section boundary pointers (`.ets_test_suites`), validate dispatch bounds
   without panicking on out-of-range indices and stream suite discovery hierarchy
   upon request.
-- **FR-3 - Execution Context & Lifecycle State Tracking**: The ETS executive
+- **FR-3 — Execution Context & Lifecycle State Tracking**: The ETS executive
   shall maintain thread-safe atomic indicators recording the active suite and
   test indices and emit sequenced lifecycle state transitions (`Running`,
   `Passed`, `Failed`) for every executed case.
-- **FR-4 - Target Profiling & Resource Measurement**: The executive profiling
+- **FR-4 — Target Profiling & Resource Measurement**: The executive profiling
   bracket shall dispatch execution based on the case's profile arm: measuring
   elapsed CPU clock cycles, monotonic execution duration in nanoseconds and
   peak
@@ -44,40 +44,40 @@ parameter mutation.
   transmitted in a `Telemetry::MetricReport` frame following
   `TestState::Passed`;
   for `Profile::Off`, `MetricReport` transmission is omitted.
-- **FR-5 - Dynamic Suite Configuration & Parameter Tuning**: The executive shall
+- **FR-5 — Dynamic Suite Configuration & Parameter Tuning**: The executive shall
   service dynamic parameter mutation requests over the transport, validating
   suite indices, setting indices and value types, rejecting type mismatches
   without corrupting memory or terminating the executive.
-- **FR-6 - Failure Diagnostics & Crash Recovery**: The executive failure handler
+- **FR-6 — Failure Diagnostics & Crash Recovery**: The executive failure handler
   shall execute a deterministic, zero-allocation diagnostic capture sequence
   upon unhandled panics or hardware exceptions, format forensic records into
   static buffers without buffer overrun, attribute crashes to active tests and
   coordinate cooperative resets.
-- **FR-7 - Target Lifecycle & Hardware Identification**: The executive shall
+- **FR-7 — Target Lifecycle & Hardware Identification**: The executive shall
   query platform hardware identity, emit target identification telemetry,
   service cooperative warm resets and support clean virtual environment
   termination via dedicated exit routines.
 
 #### 2.2 Non-Functional Requirements
 
-- **NFR-1 - Low-Overhead Case Dispatch**: Invoking an empty test case through
+- **NFR-1 — Low-Overhead Case Dispatch**: Invoking an empty test case through
   the suite dispatch abstraction must introduce minimal latency (bounded to
   fewer than 20 clock cycles on target architectures) so as not to distort
   micro-benchmark timings.
-- **NFR-2 - Nanosecond Telemetry Timestamp Precision**: Diagnostic error logs
+- **NFR-2 — Nanosecond Telemetry Timestamp Precision**: Diagnostic error logs
   and execution metrics must report timestamps and durations with nanosecond resolution
   from monotonic platform nanosecond clocks.
-- **NFR-3 - Timing-Critical Zero-Allocation Logging**: The executive logging,
+- **NFR-3 — Timing-Critical Zero-Allocation Logging**: The executive logging,
   state transition, metric reporting, and discovery streaming paths must format
   and transmit telemetry without invoking dynamic allocation or expensive
   on-target string formatting on the hot execution path.
 
 #### 2.3 Constraints
 
-- **C-1 - Strict `#![no_std]`, Zero Heap**: The target executive crate
+- **C-1 — Strict `#![no_std]`, Zero Heap**: The target executive crate
   (`control-rs-ets`) must compile on bare-metal targets under `#![no_std]` with
   strictly zero dynamic heap allocation.
-- **C-2 - Bounded Flash and RAM Footprint**: The target executive implementation
+- **C-2 — Bounded Flash and RAM Footprint**: The target executive implementation
   (excluding test payloads) must operate within the Flash and RAM ceilings
   specified in §7, with test suite descriptors residing in Flash ROM.
 
@@ -98,13 +98,13 @@ flowchart TD
         direction TB
         Server["Server (server.rs)"]
         Context["Context<C, P>"]
-        Platform["Platform (identity constants)"]
+        BoardInfo["BoardInfo (identity constants)"]
         Trackers["CURRENT_SUITE / CURRENT_TEST (AtomicIsize)"]
         Panics["handle_failure / FailureBufWriter (util.rs)"]
         Settings["Dynamic Settings Mutation (settings.rs)"]
         Server --> Context
         Context --> Comms
-        Context --> Platform
+        Context --> BoardInfo
         Server --> Trackers
         Server --> Panics
         Server --> Settings
@@ -125,22 +125,37 @@ flowchart TD
 
 #### 4.1. Server Struct and Context Abstraction
 
-Serves: FR-1, FR-1.1, FR-1.2, C-1
+Serves: FR-1, FR-7, C-1, C-2
 
 To remain decoupled from physical UART/RTT hardware and vendor-specific
-profiling registers, the `Server` is generic over communications transport `C`
-and CPU profiling utilities `P`:
+profiling registers without dynamic dispatch overhead [1], the `Server` is
+generic over communications transport `C` and CPU profiling utilities `P`:
 
 ```rust
+pub type ServerResult<E> = Result<(), E>;
+
 pub struct Context<C, P> {
     pub comms: C,
     pub cpu_utils: P,
-    pub platform: Platform,
+    pub board_info: BoardInfo,
+}
+
+impl<C, P> Context<C, P> {
+    pub const fn new(comms: C, cpu_utils: P, board_info: BoardInfo) -> Self;
 }
 
 pub struct Server<'a, C, P> {
     pub context: Context<C, P>,
     pub suites: &'a [&'static SuiteDescriptor],
+}
+
+impl<'a, C: HostComms, P: CPUProfiler> Server<'a, C, P> {
+    pub const fn new(
+        context: Context<C, P>,
+        suites: &'a [&'static SuiteDescriptor],
+    ) -> Self;
+    pub fn run(&mut self) -> ServerResult<C::Error>;
+    pub fn exit(&mut self) -> !;
 }
 ```
 
@@ -154,12 +169,12 @@ The context fields provide:
   (`disable_interrupts`),
   permanent interrupt disabling and target lifecycle hooks (`reset`, `exit`)
   ([cpu-profiler-design.md](cpu-profiler-design.md)).
-- `platform: Platform`: Target hardware identity constants (`board_id`,
+- `board_info: BoardInfo`: Target board identity constants (`board_id`,
   `core_clock_hz`, `fpu_flags`, §4.6).
 
 #### 4.2. Interactive Event Loop and Dispatch
 
-Serves: FR-1, FR-1.1, FR-1.2, FR-2, FR-2.2, FR-7.2, FR-7.3, NFR-1
+Serves: FR-1, FR-2, FR-7, NFR-1
 
 The server's main loop (`Server::run`) polls non-blocking commands from the host
 transport and routes them:
@@ -183,17 +198,27 @@ pub fn run(&mut self) -> ServerResult<C::Error> {
 }
 ```
 
-Dispatch resolves `suite_id` through `self.suites.get(usize::from(suite_id))`
+At startup, the entrypoint reconstructs the registered suite slice via
+`control_rs_ets::util::get_suites(start, end)`
+([test-suite-design.md](test-suite-design.md) §4.3).
+Dispatch resolves `suite_id` through `self.resolve_suite(suite_id)` (mapping
+`0 => Some(&DIAGNOSTIC_SUITE)` and `n => self.suites.get(usize::from(n.saturating_sub(1))).copied()`
+when the `diagnostics` feature is enabled, or `self.suites.get(usize::from(suite_id)).copied()`
+when disabled; see [embedded-test-server-design.md](embedded-test-server-design.md) §4.6.2)
 and `test_id` through `suite.executables.get(usize::from(test_id))`.
-Discovery chains target info followed by all suites and executable descriptors
-registered in `self.suites`. An out-of-bounds suite or test index transmits an
-error diagnostic frame to the host without panicking or terminating the server
-loop.
+Discovery (`stream_discovery`) chains `Telemetry::TargetInfo` (populated from
+`self.context.board_info`), followed by `Telemetry::SuiteInfo(SuiteInfo { ... })`,
+`Telemetry::TestInfo(TestInfo { ... })`, `Telemetry::ConstantInfo(ConstantInfo { ... })`,
+and `Telemetry::SettingInfo(SettingInfo { ... })` for every active suite
+([test-suite-design.md](test-suite-design.md) §4.1,
+[host-comm-design.md](host-comm-design.md) §4.2), terminating with
+`Telemetry::DiscoveryComplete`. An out-of-bounds suite, test, or setting index
+transmits a `Telemetry::Log` diagnostic frame to the host without panicking or
+terminating the server loop.
 
 #### 4.3. Test Execution and Lifecycle State Transitions
 
-Serves: FR-3, FR-3.1, FR-4, FR-4.1, FR-4.2, FR-4.3, FR-4.4, FR-4.5, NFR-1,
-NFR-2
+Serves: FR-3, FR-4, NFR-1, NFR-2, NFR-3
 
 The server's execution engine transitions through discrete operational states
 governed by incoming host commands, active test profiling brackets and
@@ -246,29 +271,36 @@ Within the `RunningTest` state, the server coordinates execution across the
 three profiling
 arms (`Profile::Full`, `Profile::Unmasked`, `Profile::Off`) using the composed
 primitives provided
-by `CPUProfiler`:
+by `CPUProfiler` ([cpu-profiler-design.md](cpu-profiler-design.md) §4.1):
 
 ```rust
 let metrics = match exec.profile {
-Profile::Full     => Some( self .context.cpu_utils.run_profiled(exec.test_fn)),
-Profile::Unmasked => Some( self .context.cpu_utils.run_profiled_unmasked(exec.test_fn)),
-Profile::Off      => { (exec.test_fn)(); None }
+    Profile::Full => Some(self.context.cpu_utils.run_profiled(exec.test_fn)),
+    Profile::Unmasked => Some(self.context.cpu_utils.run_profiled_unmasked(exec.test_fn)),
+    Profile::Off => {
+        (exec.test_fn)();
+        None
+    }
 };
 
-self .context.comms.send_telemetry( & Telemetry::TestStateChange {
-suite_id,
-test_id,
-state: TestState::Passed,
-}) ?;
+self.context
+    .comms
+    .send_telemetry(&Telemetry::TestStateChange(TestStateChange {
+        suite_id,
+        test_id,
+        state: TestState::Passed,
+    }))?;
 
 if let Some(m) = metrics {
-self .context.comms.send_telemetry( & Telemetry::MetricReport {
-suite_id,
-test_id,
-cycles: m.cycles,
-time_ns: m.time_ns,
-stack_peak: m.stack_peak,
-}) ?;
+    self.context
+        .comms
+        .send_telemetry(&Telemetry::MetricReport(MetricReport {
+            suite_id,
+            test_id,
+            cycles: m.cycles,
+            time_ns: m.time_ns,
+            stack_peak: m.stack_peak,
+        }))?;
 }
 ```
 
@@ -330,14 +362,14 @@ arms.
 
 #### 4.4. Atomic Execution Context Tracking and Fault Attribution
 
-Serves: FR-3, FR-3.2, FR-6.3, FR-6.4
+Serves: FR-3, FR-6
 
 To attribute unhandled panics or CPU faults to the specific running test case,
-global atomic indicators maintain active execution context:
+global atomic indicators [2] maintain active execution context:
 
 ```rust
 pub struct TestIndexIndicator {
-    index: AtomicIsize,
+    state: AtomicIsize,
 }
 
 impl TestIndexIndicator {
@@ -351,75 +383,109 @@ pub static CURRENT_SUITE: TestIndexIndicator = TestIndexIndicator::new();
 pub static CURRENT_TEST: TestIndexIndicator = TestIndexIndicator::new();
 ```
 
-- When active, `index` holds the non-negative index ($\ge 0$).
-- When idle or between tests, `index` holds negative sentinel `-1`.
+- When active, `state` holds the non-negative index ($\ge 0$).
+- When idle or between tests, `state` holds negative sentinel `-1`.
 - On panic, `handle_failure` inspects `get()`: if `Some`, it transmits
   `TestState::Failed` for that specific case; if `None`, it records a general
   firmware fault without case attribution.
 
 #### 4.5. Forensic Panic Capture and State Recovery
 
-Serves: FR-6, FR-6.1, FR-6.2, FR-6.3, FR-6.4, FR-6.5, FR-6.6, C-1
+Serves: FR-6, NFR-3, C-1
 
-When an assertion fails or a hardware exception occurs, `handle_failure`
-executes
-a zero-allocation diagnostic capture sequence:
+When an assertion fails (`#[panic_handler]` [3]) or a hardware exception occurs
+(such as `HardFault` [4]), the generated fault handler formats the message into
+a fixed stack buffer using `FailureBufWriter` and delegates to
+`handle_failure` or `handle_exception` in `control_rs_ets::util`:
 
 ```rust
-pub fn handle_failure<C: HostComms, P: CPUProfiler>(
-    ctx: &mut Context<C, P>,
-    info: &core::panic::PanicInfo<'_>,
-) -> ! {
-    let mut buffer = [0u8; 256];
-    let mut writer = FailureBufWriter::new(&mut buffer);
-    // Format file, line, and panic message safely into static buffer
-    let _ = write!(writer, "{}", info);
+pub struct FailureBufWriter<'a> {
+    pub buf: &'a mut [u8],
+    pub pos: usize,
+}
 
-    // Attributed state transition if active test
-    if let (Some(s), Some(t)) = (CURRENT_SUITE.get(), CURRENT_TEST.get()) {
-        let _ = ctx.comms.send_telemetry(&Telemetry::TestStateChange {
-            suite_id: s,
-            test_id: t,
-            state: TestState::Failed,
-        });
+pub unsafe fn handle_failure<C: HostComms, P: CPUProfiler>(
+    context: &mut Context<C, P>,
+    msg: &str,
+    file: &str,
+    line: u32,
+    comms_ok: bool,
+) -> ! {
+    context.cpu_utils.disable_interrupts_permanently();
+
+    if comms_ok {
+        if let (Some(suite_id), Some(test_id)) = (
+            CURRENT_SUITE.get().and_then(|s| u16::try_from(s).ok()),
+            CURRENT_TEST.get().and_then(|t| u16::try_from(t).ok()),
+        ) {
+            let _ = context.comms.send_telemetry(&Telemetry::TestStateChange(
+                TestStateChange {
+                    suite_id,
+                    test_id,
+                    state: TestState::Failed,
+                },
+            ));
+        }
+
+        let _ = context.comms.send_telemetry(&Telemetry::TargetPanic(
+            PanicReport {
+                file,
+                line,
+                message: msg,
+            },
+        ));
+        let _ = context.comms.flush();
+
+        loop {
+            if matches!(
+                context.comms.poll_command().ok().flatten(),
+                Some(Command::TryReset)
+            ) {
+                break;
+            }
+            let _ = context.comms.flush();
+            for _ in 0..1000 {
+                core::hint::spin_loop();
+            }
+        }
+        context.comms.close_on_failure();
     }
 
-    // Emit forensic telemetry frame
-    let _ = ctx.comms.send_telemetry(&Telemetry::Panic {
-        message: writer.as_str(),
-    });
-    let _ = ctx.comms.flush();
+    context.cpu_utils.reset();
+}
 
-    ctx.cpu_utils.disable_interrupts_permanently();
-
-    // Await cooperative reset or trigger fallback
-    loop {
-        if let Ok(Some(Command::TryReset)) = ctx.comms.poll_command() {
-            ctx.cpu_utils.reset();
-        }
+pub unsafe fn handle_exception<C: HostComms, P: CPUProfiler>(
+    context: &mut Context<C, P>,
+    msg: &str,
+    comms_ok: bool,
+) -> ! {
+    unsafe {
+        handle_failure(context, msg, "exception_handler", 0, comms_ok)
     }
 }
 ```
 
-`FailureBufWriter` guarantees zero dynamic heap allocation and enforces strict
-capacity limits, cleanly truncating messages that exceed 256 bytes without
-panicking or writing out of bounds.
+`FailureBufWriter` implements `core::fmt::Write` over a mutable byte slice with
+zero dynamic heap allocation, returning `Err(core::fmt::Error)` when a write
+would exceed buffer capacity without panicking or writing out of bounds.
 
-#### 4.6. Platform Struct: Hardware Identity
+#### 4.6. `BoardInfo` Struct: Target Board Identity
 
-Serves: FR-7, FR-7.1
+Serves: FR-7
 
-`Platform` is a pure data struct containing immutable target board constants:
+`BoardInfo` is a pure data struct containing immutable target board constants,
+decoupled from `CPUProfiler` so architecture profilers can be reused across
+boards:
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Platform {
+pub struct BoardInfo {
     pub board_id: u16,
     pub core_clock_hz: u32,
     pub fpu_flags: u8,
 }
 
-impl Platform {
+impl BoardInfo {
     pub const fn derive_fpu_flags() -> u8 {
         let single = u8::from(cfg!(target_abi = "eabihf") || cfg!(target_feature = "f"));
         let double = u8::from(cfg!(target_feature = "d"));
@@ -428,24 +494,44 @@ impl Platform {
 }
 ```
 
-The server queries `Platform` during discovery to emit `Telemetry::TargetInfo`.
+The server queries `self.context.board_info` during discovery to emit
+`Telemetry::TargetInfo` ([host-comm-design.md](host-comm-design.md) §4.2).
 
 #### 4.7. Dynamic Parameter Mutation and Type Checking
 
-Serves: FR-5, FR-5.1, FR-5.2, NFR-3
+Serves: FR-5, NFR-3
 
-The server provides dynamic parameter tuning (`settings.rs`) without stopping
-the execution loop:
+The server provides dynamic parameter tuning using the `Setting` and
+`TripleBuffer<T>` abstractions from
+[test-suite-design.md](test-suite-design.md) §4.2 without stopping the
+execution loop:
 
-1. Validates `suite_id < suites.len()`.
+1. Resolves `suite_id` via `self.resolve_suite(suite_id)`.
 2. Validates `setting_id < suite.settings.len()`.
-3. Verifies that the requested `SettingValue` matches the registered parameter's
-   type (`SettingType`).
-4. On type match, applies the updated value using `TripleBuffer<T>`
-   interior-mutable descriptors and echoes the updated state via
-   `Telemetry::SettingUpdate`.
-5. On type mismatch or invalid index, emits an error diagnostic telemetry log
-   without corrupting setting memory or terminating the server.
+3. Calls `setting.set(value)` to verify that the requested `SettingValue`
+   matches the target `TripleBuffer<T>` primitive type.
+4. On type match, applies the updated value into the lock-free `TripleBuffer<T>`
+   and echoes the updated state via `Telemetry::SettingInfo(SettingInfo { ... })`.
+5. On type mismatch or invalid index, emits a `Telemetry::Log` error diagnostic
+   frame without corrupting setting memory or terminating the server.
+
+#### 4.8. Error Handling
+
+- `ServerResult<C::Error> = Result<(), C::Error>`: propagates physical transport
+  errors returned by `HostComms::{poll_command, send_telemetry, flush}` to the
+  caller of `Server::run`.
+- Out-of-range `suite_id`, `test_id`, or `setting_id` values and `Setting::set`
+  type mismatches are reported to the host via `Telemetry::Log` without
+  panicking or aborting `Server::run`.
+- `FailureBufWriter::write_str` returns `Err(core::fmt::Error)` when formatting
+  would exceed the fixed stack buffer capacity, leaving `pos` unchanged.
+
+#### 4.9. Dependencies
+
+`ets-executive` lives in `control-rs-ets` (`src/server.rs` and `src/util.rs`)
+and adds no third-party crates beyond those declared in
+[host-comm-design.md](host-comm-design.md) §4.8 and
+[cpu-profiler-design.md](cpu-profiler-design.md) §4.5.
 
 ---
 
@@ -552,18 +638,18 @@ the execution loop:
 ### 8. Risks & Open Questions
 
 - **Watchdog Integration**: Currently, runaway test loops rely on host session
-  timeouts; future hardware watchdog integration will enforce automated target
-  reboots.
+  timeouts; future hardware watchdog integration [5] will enforce automated
+  target reboots.
 
 ---
 
 ### 9. Development Plan
 
-| Phase                              | Delivers                                         | Requirements          | Effort | Status  |
-|:-----------------------------------|:-------------------------------------------------|:----------------------|:-------|:--------|
-| 1. Executive Event Loop & Dispatch | Core polling loop and case dispatch abstraction  | FR-1, FR-2, NFR-1     | 3 days | Shipped |
-| 2. Lifecycle & Profiling Bracket   | State machine, atomic context tracking, metrics  | FR-3, FR-4, NFR-2     | 3 days | Shipped |
-| 3. Panic Interception & Settings   | Forensic buffer writer, crash recovery, settings | FR-5, FR-6, FR-7, C-1 | 4 days | Shipped |
+| Phase                              | Delivers                                         | Requirements                       | Effort | Status   |
+|:-----------------------------------|:-------------------------------------------------|:-----------------------------------|:-------|:---------|
+| 1. Executive Event Loop & Dispatch | Core polling loop and case dispatch abstraction  | FR-1, FR-2, NFR-1, C-2             | 3 days | Complete |
+| 2. Lifecycle & Profiling Bracket   | State machine, atomic context tracking, metrics  | FR-3, FR-4, NFR-2, NFR-3           | 3 days | Complete |
+| 3. Panic Interception & Settings   | Forensic buffer writer, crash recovery, settings | FR-5, FR-6, FR-7, NFR-3, C-1, C-2  | 4 days | Complete |
 
 ---
 
@@ -572,10 +658,18 @@ the execution loop:
 | Revision | Date              | Author          | Description                                                                                                                                            |
 |:---------|:------------------|:----------------|:-------------------------------------------------------------------------------------------------------------------------------------------------------|
 | 1.0      | November 10, 2026 | @MitchellDScott | Initial component design doc extracted from lead subsystem architecture.                                                                               |
-| 2.0 | November 18, 2026 | Antigravity | Report durations in nanoseconds, relocate panic partition sentence to host-comm, and specify footprint in §7. Affects C-1, C-2, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, NFR-1, NFR-2, NFR-3. |
+| 2.0 | November 19, 2026 | Antigravity | Rename Platform to BoardInfo, align Telemetry and crash handlers, and add IEEE references. Affects C-1, C-2, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, NFR-1, NFR-2, NFR-3. |
 
 ---
 
 ## References
 
-None.
+[1] The Rust Project, "Traits: Dyn compatibility," *The Rust Reference*, 2026. [Online]. Available: https://doc.rust-lang.org/reference/items/traits.html. Accessed: Oct. 12, 2026.
+
+[2] Rust Project, "Module core::sync::atomic," *The Rust Core Library*, 2026. [Online]. Available: https://doc.rust-lang.org/core/sync/atomic/index.html. Accessed: Oct. 12, 2026.
+
+[3] The Rust Project, "#[panic_handler]," *The Rustonomicon*, 2026. [Online]. Available: https://doc.rust-lang.org/nomicon/panic-handler.html. Accessed: Oct. 12, 2026.
+
+[4] Rust Embedded Working Group Cortex-M team, *cortex-m-rt* (Version 0.7.7), 2026. [Online]. Available: https://docs.rs/cortex-m-rt/0.7.7/cortex_m_rt/. Accessed: Oct. 12, 2026.
+
+[5] embedded-hal, *embedded-hal::watchdog* (Version 0.2.7), 2026. [Online]. Available: https://pigweed.googlesource.com/third_party/rust_crates/+/HEAD/crates/vendor/embedded-hal-0.2.7/src/watchdog.rs. Accessed: Oct. 12, 2026.

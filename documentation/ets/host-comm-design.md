@@ -67,7 +67,7 @@ is handled by host dashboards or CLI frontends.
 
 #### 2.3 Constraints
 
-- **C-1 - Strict `#![no_std]` and Zero Heap Allocation**: The target firmware
+- **C-1 — Strict `#![no_std]` and Zero Heap Allocation**: The target firmware
   library must compile under `#![no_std]` with strictly zero dynamic heap
   allocation.
 - **C-2 — Frame Size Envelope**: Maximum payload length is bounded at
@@ -94,11 +94,7 @@ execution environment:
    sync header, length,
    payload, CRC-16) wrapping `postcard`-serialized Rust enum
    schemas [1], [3], [4].
-3. **Serial Monitor Text Compatibility**: Built-in ASCII parsing (`FromStr`) and
-   formatting (`Display`)
-   for commands and telemetry directly on the enum schemas, allowing standard
-   serial terminal interaction.
-4. **Host Counterpart**: The target-side stream is consumed on the PC host by
+3. **Host Counterpart**: The target-side stream is consumed on the PC host by
    `control-rs-ets-host::Session` (`ets-host-design.md`), which
    feeds decoded events to host frontends or automated CI runners.
 
@@ -147,6 +143,10 @@ The core of the abstraction is the `HostComms` trait. Implementations of this
 trait encapsulate the hardware-specific details of reading and writing bytes:
 
 ```rust
+pub type DecodedFrame<'a> = &'a [u8];
+pub type PollResult<E> = Result<Option<Command>, E>;
+pub type SendResult<E> = Result<(), E>;
+
 pub trait HostComms {
     /// The error type associated with transport failures.
     type Error;
@@ -182,8 +182,10 @@ disconnects) to the calling Server loop.
 
 Serves: FR-2, FR-4, FR-5, FR-6, FR-9, C-1, C-2
 
-Commands originating from the host are defined by a strict, shared Rust schema
-to ensure structural alignment:
+Suite discovery payload records (`SuiteInfo<'a>`, `TestInfo<'a>`,
+`ConstantInfo<'a>`, `SettingInfo<'a>`), `Profile`, and `SettingValue` are owned
+by [test-suite-design.md](test-suite-design.md) §4.1 and §4.2. Commands and
+telemetry frames wrap those records in a shared wire schema:
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -217,15 +219,15 @@ pub enum Telemetry<'a> {
         core_clock_hz: u32,
         fpu_flags: u8,
     },
+    ConstantInfo(ConstantInfo<'a>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct TestInfo<'a> {
-    pub description: &'a str,
-    pub name: &'a str,
+pub struct LogMessage<'a> {
+    pub payload: &'a str,
     pub suite_id: u16,
     pub test_id: u16,
-    pub profile: Profile,
+    pub timestamp_ns: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -236,10 +238,32 @@ pub struct MetricReport {
     pub test_id: u16,
     pub time_ns: u64,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PanicReport<'a> {
+    pub file: &'a str,
+    pub line: u32,
+    pub message: &'a str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TestState {
+    Failed,
+    Passed,
+    Pending,
+    Running,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TestStateChange {
+    pub state: TestState,
+    pub suite_id: u16,
+    pub test_id: u16,
+}
 ```
 
-`TestInfo` carries the `Profile` arm (`Full = 0`, `Unmasked = 1`, `Off = 2`) so
-the host
+`TestInfo` ([test-suite-design.md](test-suite-design.md) §4.1) carries the
+`Profile` arm (`Full = 0`, `Unmasked = 1`, `Off = 2`) so the host
 knows during discovery whether to expect a subsequent `MetricReport` and whether
 the numbers
 include interrupt handlers. `MetricReport` retains its full schema: metrics are
@@ -270,11 +294,12 @@ FR-4 and FR-5 are discharged by `PROTOCOL_VERSION` and `Telemetry::TargetInfo`,
 both in `control-rs-ets::comms`. `PROTOCOL_VERSION` is a `u8` constant in
 `control-rs-ets::comms` incremented whenever `Command` or `Telemetry` gains,
 loses, or reorders a variant, or whenever a variant's payload changes shape.
-With the addition of `profile: Profile` to `TestInfo`, `PROTOCOL_VERSION` is
-incremented to `2`.
+With the addition of `profile: Profile` to `TestInfo` and
+`Telemetry::ConstantInfo`, `PROTOCOL_VERSION` is incremented to `2`.
 The target transmits `Telemetry::TargetInfo` carrying `protocol_version`,
-`board_id`, `core_clock_hz`, and `fpu_flags` (from `Platform`,
-`embedded-test-server-design.md` §4.6) as the first frame of discovery. A host
+`board_id`, `core_clock_hz`, and `fpu_flags` (from `BoardInfo`,
+[ets-executive-design.md](ets-executive-design.md) §4.6) as the first frame of
+discovery. A host
 that receives a `protocol_version` value other than its own compiled constant
 terminates the session immediately and reports the mismatch; it does not attempt
 to decode further frames. `control-rs-ets-host` implements the host half of this
@@ -284,30 +309,19 @@ the header.
 - Variants are appended, never inserted or reordered.
 - Existing variant payload fields and their order are immutable.
 
-#### 4.3. Direct Text Line Compatibility
+#### 4.3. Zero On-Target String Formatting and Custom Serial-Monitor Adapters
 
-Serves: FR-2, NFR-2
+Serves: FR-1, FR-2, NFR-2
 
 Standard string formatting on a microcontroller is computationally and
-space-expensive,
-bloating target flash memory with static templates and consuming excessive CPU
-cycles
-to interpolate values. In this baseline, log messages are captured as structured
-byte
-or string slices within `postcard`-serialized enums with no on-target string
-formatting (see `embedded-test-server-design.md` §7). Deferred formatting via
-external compression
-crates is deferred to future work (see §6.3):
-
-- `Command::from_str` parses plain human commands:
-    - `list` -> `Command::ListSuites`
-    - `run <suite> <test>` -> `Command::RunExecutable`
-    - `set <suite> <param> <val>` -> `Command::SetSetting`
-    - `reset` -> `Command::TryReset`
-- `Telemetry::fmt` writes human-readable ASCII lines:
-    - `INFO: <suite_name> test_count=<N>`
-    - `PASS: <suite_id>.<test_id> (cycles=<C>, time_us=<T>, stack=<S>)`
-    - `PANIC: <file>:<line>: <message>`
+space-expensive, bloating target Flash memory with static templates and
+consuming CPU cycles to interpolate values. In `control-rs-ets`, log messages
+and telemetry are captured as structured byte or string slices within
+`postcard`-serialized enums with no on-target string formatting (see
+[embedded-test-server-design.md](embedded-test-server-design.md) §7).
+Target board examples that wish to support direct human interaction over a plain
+serial monitor implement a custom `HostComms` adapter in the example crate,
+keeping ASCII command parsing and text formatting out of `control-rs-ets`.
 
 #### 4.4. Packet Framing & Consistency
 
@@ -317,6 +331,31 @@ Serial channels like UART operate as continuous byte streams without packet
 boundaries. To segment individual commands and telemetry logs, the system
 uses a custom framed binary packet structure with Sync Headers and CRC-16
 integrity validation:
+
+```rust
+pub const FRAME_OVERHEAD: usize = 6;
+pub const MAX_PAYLOAD_SIZE: usize = 512;
+pub const MAX_FRAME_SIZE: usize = 518;
+pub const PROTOCOL_VERSION: u8 = 2;
+
+pub struct FrameReader { /* internal state and 512-B payload buffer */ }
+
+impl FrameReader {
+    pub const fn new() -> Self;
+    pub const fn is_idle(&self) -> bool;
+    pub fn handle_byte(&mut self, byte: u8) -> Option<DecodedFrame<'_>>;
+}
+
+pub struct FrameEncoder;
+
+impl FrameEncoder {
+    pub fn frame_payload(payload: &[u8], dest: &mut [u8]) -> Result<usize, postcard::Error>;
+    pub fn frame_command(cmd: &Command, dest: &mut [u8]) -> Result<usize, postcard::Error>;
+    pub fn frame_telemetry(telemetry: &Telemetry<'_>, dest: &mut [u8]) -> Result<usize, postcard::Error>;
+}
+
+pub fn frame_telemetry(telemetry: &Telemetry<'_>, dest: &mut [u8]) -> Result<usize, postcard::Error>;
+```
 
 * **Sync Header**: 2 bytes (`0xAA 0x55`) used to identify the beginning of a
   frame.
@@ -377,15 +416,32 @@ through `probe-rs`) is not an `ETSBridge` transport; `ets-host-design.md` §5
 rejects it as the primary link. The target-side `HostComms` implementation
 remains agnostic to which host mechanism reads its framed stream.
 
+#### 4.7. Error Handling
+
+- `FrameEncoder` and `frame_telemetry` return `Result<usize, postcard::Error>`,
+  yielding `Err(postcard::Error::SerializeBufferFull)` when `dest.len() < FRAME_OVERHEAD`,
+  when a payload exceeds `MAX_PAYLOAD_SIZE` (512 B), or when the destination
+  slice cannot hold `payload_len + FRAME_OVERHEAD`.
+- `FrameReader::handle_byte` drops frames with payload lengths outside
+  `1..=MAX_PAYLOAD_SIZE` or failing `CRC_16_IBM_SDLC` verification and
+  resynchronizes via mechanism D6 without panicking.
+
+#### 4.8. Dependencies
+
+| Crate | Features | `no_std` | Justification |
+|:------|:---------|:---------|:--------------|
+| `serde` | `derive` (`default-features = false`) | Yes | Zero-allocation serialization derives for `Command` and `Telemetry`. |
+| `postcard` | `default-features = false` | Yes | Compact varint wire serialization into fixed stack buffers [1]. |
+| `crc` | `default-features = false` | Yes | Table-driven `CRC_16_IBM_SDLC` frame integrity verification [3]. |
+
 ---
 
 ### 5. Alternatives
 
 * **Text-Based Serialization (JSON, XML)**: Considered for ease of debugging but
-  rejected as primary wire format due to bandwidth and allocation overhead.
-  Text compatibility is instead provided through zero-allocation `FromStr` and
-  `Display`
-  methods on the native enum types.
+  rejected as the primary wire format due to bandwidth and allocation overhead.
+  Interactive serial-monitor text access is instead left to user-supplied
+  `HostComms` adapters in board examples.
 * **Protobuf & FlatBuffers**: Protobuf requires a memory-allocation-heavy
   deserialization step, which is unacceptable under strict `#![no_std]`.
   Postcard was selected for its native Rust type mapping, zero-allocation design
@@ -403,26 +459,26 @@ remains agnostic to which host mechanism reads its framed stream.
 
 | Condition | Requirement | Method    | Target                                                                                                                                                                                                                     | Criterion                                                                                                                         |
 |:----------|:------------|:----------|:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|:----------------------------------------------------------------------------------------------------------------------------------|
-| VC-1.1    | FR-1        | `libtest` | `control_rs_ets::comms::tests::test_host_comms_defaults`                                                                                                                                                                   | `HostComms` trait methods (`poll_command`, `send_telemetry`, `flush`, `close`, `close_on_failure`) execute cleanly on drivers     |
-| VC-2.1    | FR-2        | `libtest` | `control_rs_ets::comms::tests::test_frame_encoder_payload_and_command`, `control_rs_ets::comms::tests::test_frame_telemetry_round_trip_and_corruption`, `control_rs_ets::comms::tests::test_frame_reader_invalid_checksum` | All variants round-trip through `FrameEncoder` and `FrameReader`; corrupted frames are rejected                                   |
+| VC-1.1    | FR-1        | `libtest` | `control_rs_ets::comms::tests::test_host_comms_defaults`                                                                                                                                                                   | `HostComms` trait methods (`poll_command`, `send_telemetry`, `flush`, `close`, `close_on_failure`) execute cleanly on drivers; FR-1 holds iff this condition holds |
+| VC-2.1    | FR-2        | `libtest` | `control_rs_ets::comms::tests::test_frame_encoder_payload_and_command`, `control_rs_ets::comms::tests::test_frame_telemetry_round_trip_and_corruption`, `control_rs_ets::comms::tests::test_frame_reader_invalid_checksum` | All variants round-trip through `FrameEncoder` and `FrameReader` and corrupted frames are rejected; FR-2 holds iff all conditions hold |
 | VC-2.2    | FR-2        | `libtest` | `control_rs_ets::comms::tests::test_frame_telemetry_byte_layout`                                                                                                                                                           | State transition telemetry packets serialize with exact byte layout and CRC-16 checksum verification                              |
 | VC-2.3    | FR-2        | `libtest` | `control_rs_ets::comms::tests::test_frame_telemetry_length_accounting_across_variants`                                                                                                                                     | Telemetry payload variants serialize within wire format length bounds without truncation                                          |
 | VC-2.4    | FR-2        | `libtest` | `control_rs_ets::comms::tests::the_length_field_is_big_endian_across_both_bytes`                                                                                                                                           | Frame header length fields serialize in big-endian byte order with CRC-16 integrity verification                                  |
-| VC-4.1    | FR-4        | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vector_target_info`                                                                                                                                                        | `Telemetry::TargetInfo` carries `PROTOCOL_VERSION` at a fixed discriminant so version mismatches are detectable                   |
-| VC-5.1    | FR-5        | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vector_target_info`                                                                                                                                                        | `Telemetry::TargetInfo` serializes `protocol_version`, `board_id`, `core_clock_hz`, and `fpu_flags`                               |
-| VC-6.1    | FR-6        | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vectors_telemetry`                                                                                                                                                         | `Telemetry::TargetPanic` captures source file, line number, and message and matches its golden wire encoding                      |
+| VC-4.1    | FR-4        | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vector_target_info`                                                                                                                                                        | `Telemetry::TargetInfo` carries `PROTOCOL_VERSION` at a fixed discriminant so version mismatches are detectable; FR-4 holds iff this condition holds |
+| VC-5.1    | FR-5        | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vector_target_info`                                                                                                                                                        | `Telemetry::TargetInfo` serializes `protocol_version`, `board_id`, `core_clock_hz`, and `fpu_flags`; FR-5 holds iff this condition holds |
+| VC-6.1    | FR-6        | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vectors_telemetry`                                                                                                                                                         | `Telemetry::TargetPanic` captures source file, line number, and message and matches its golden wire encoding; FR-6 holds iff both conditions hold |
 | VC-6.2    | FR-6        | `libtest` | `control_rs_ets::comms::tests::test_frame_telemetry_round_trip_and_corruption`                                                                                                                                             | Panic telemetry frame serialization round-trips through postcard encoding with CRC-16 checksum integrity                          |
-| VC-7.1    | FR-7        | `libtest` | `control_rs_ets::comms::tests::test_frame_reader_interleaved_log_stream_and_telemetry`                                                                                                                                     | Byte stream mixing raw firmware log text and valid telemetry frames separates into the exact expected text and telemetry payloads |
-| VC-9.1    | FR-9        | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vectors_telemetry`, `control_rs_ets::comms::tests::test_golden_wire_vector_list_suites`                                                                                    | Serialized byte representations of `Telemetry` and `Command::ListSuites` match checked-in golden vectors                          |
+| VC-7.1    | FR-7        | `libtest` | `control_rs_ets::comms::tests::test_frame_reader_interleaved_log_stream_and_telemetry`                                                                                                                                     | Byte stream mixing raw firmware log text and valid telemetry frames separates into the exact expected text and telemetry payloads; FR-7 holds iff this condition holds |
+| VC-9.1    | FR-9        | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vectors_telemetry`, `control_rs_ets::comms::tests::test_golden_wire_vector_list_suites`                                                                                    | Serialized byte representations of `Telemetry` and `Command::ListSuites` match checked-in golden vectors; FR-9 holds iff all conditions hold |
 | VC-9.2    | FR-9        | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vector_run_executable`                                                                                                                                                     | `Command::RunExecutable` wire representation matches its golden byte vector                                                       |
 | VC-9.3    | FR-9        | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vector_try_reset`                                                                                                                                                          | `Command::TryReset` wire representation matches its golden byte vector                                                            |
-| VC-10.1   | NFR-1       | `libtest` | `control_rs_ets::comms::tests::test_frame_telemetry_byte_layout`                                                                                                                                                           | Single-pass framing and CRC-16 calculation execute in bounded linear time over the payload slice                                  |
-| VC-11.1   | NFR-2       | `gate`    | `clippy`                                                                                                                                                                                                                   | Serialization and frame decoding allocate zero heap memory and operate within bounded stack space                                 |
-| VC-12.1   | NFR-3       | `libtest` | `control_rs_ets::comms::tests::test_frame_reader_resync_after_orphan_start_byte`, `control_rs_ets::comms::tests::test_frame_reader_invalid_start_bytes`                                                                    | `FrameReader` resynchronizes on valid sync bytes after encountering arbitrary garbage or orphan start bytes                       |
-| VC-13.1   | C-1         | `gate`    | `clippy`                                                                                                                                                                                                                   | Code compiles under `#![no_std]` without external allocator                                                                       |
-| VC-14.1   | C-2         | `libtest` | `control_rs_ets::comms::tests::a_maximum_size_payload_frames_and_decodes`, `control_rs_ets::comms::tests::framing_needs_room_for_the_whole_frame`                                                                          | Enforces `MAX_PAYLOAD_SIZE = 512` and `MAX_FRAME_SIZE = 518` bounds                                                               |
+| VC-10.1   | NFR-1       | `libtest` | `control_rs_ets::comms::tests::test_frame_telemetry_byte_layout`                                                                                                                                                           | Single-pass framing and CRC-16 calculation execute in bounded linear time over the payload slice; NFR-1 holds iff this condition holds |
+| VC-11.1   | NFR-2       | `gate`    | `clippy`                                                                                                                                                                                                                   | Serialization and frame decoding allocate zero heap memory and operate within bounded stack space; NFR-2 holds iff this condition holds |
+| VC-12.1   | NFR-3       | `libtest` | `control_rs_ets::comms::tests::test_frame_reader_resync_after_orphan_start_byte`, `control_rs_ets::comms::tests::test_frame_reader_invalid_start_bytes`                                                                    | `FrameReader` resynchronizes on valid sync bytes after encountering arbitrary garbage or orphan start bytes; NFR-3 holds iff this condition holds |
+| VC-13.1   | C-1         | `gate`    | `clippy`                                                                                                                                                                                                                   | Code compiles under `#![no_std]` without external allocator; C-1 holds iff this condition holds                                   |
+| VC-14.1   | C-2         | `libtest` | `control_rs_ets::comms::tests::a_maximum_size_payload_frames_and_decodes`, `control_rs_ets::comms::tests::framing_needs_room_for_the_whole_frame`                                                                          | Enforces `MAX_PAYLOAD_SIZE = 512` and `MAX_FRAME_SIZE = 518` bounds; C-2 holds iff both conditions hold                           |
 | VC-14.2   | C-2         | `libtest` | `control_rs_ets::comms::tests::an_oversized_payload_is_refused`, `control_rs_ets::comms::tests::test_frame_telemetry_rejects_short_buffers`                                                                                | Payloads exceeding `MAX_PAYLOAD_SIZE` or buffers shorter than the frame length are refused before framing                         |
-| VC-15.1   | C-3         | `gate`    | `virtual-ets`                                                                                                                                                                                                              | Target firmware streams framed `HostComms` telemetry over serial/semihosting links across QEMU targets                            |
+| VC-15.1   | C-3         | `gate`    | `virtual-ets`                                                                                                                                                                                                              | Target firmware streams framed `HostComms` telemetry over serial links across QEMU targets; C-3 holds iff this condition holds    |
 
 Target: 90% line coverage of the `comms` module, measured with
 `cargo coverage`.
@@ -464,7 +520,7 @@ Target: 90% line coverage of the `comms` module, measured with
 
 - **Single-frame discovery and fault records**: $64 + 384 + 16 = 464\text{ B} \le 512\text{ B}$; $128 + 256 + 16 = 400\text{ B} \le 512\text{ B}$.
 - **Framing loss isolation**: Emitting `0xAA` on CRC failure and rescanning from `sync + 1` ensures at most the single corrupted frame is lost while keeping interleaved log text exact.
-- **Error detection**: Polynomial `0x1021` guarantees $HD \ge 4$ up to 4,096 bits [5] and catches all burst errors $\le 16$ bits.
+- **Error detection**: Polynomial `0x1021` guarantees $HD \ge 4$ up to 4,096 bits [5] and catches all burst errors $\le 16$ bits [6].
 - **Jitter budget**: $10\ \mu\text{s}$ represents $\le 1\%$ of a 1 kHz control loop deadline ($1,000\ \mu\text{s}$).
 
 *All telemetry framing operates strictly on pre-allocated static buffers with zero dynamic heap allocation.*
@@ -487,10 +543,10 @@ Target: 90% line coverage of the `comms` module, measured with
 
 ### 9. Development Plan
 
-| Phase                             | Delivers                                                                                  | Requirements                                         | Effort | Status  |
-|:----------------------------------|:------------------------------------------------------------------------------------------|:-----------------------------------------------------|:-------|:--------|
-| 1. Core Serialization & Framing   | Postcard schemas, sync-header framing, and CRC-16 verification in `control-rs-ets::comms` | FR-1, FR-2, FR-7, NFR-1, NFR-2, NFR-3, C-1, C-2, C-3 | 2 days | Shipped |
-| 2. Wire Contract & Golden Vectors | `PROTOCOL_VERSION`, `TargetInfo`, `TargetPanic`, and golden byte vectors                  | FR-4, FR-5, FR-6, FR-9                               | 2 days | Shipped |
+| Phase                             | Delivers                                                                                  | Requirements                                         | Effort | Status   |
+|:----------------------------------|:------------------------------------------------------------------------------------------|:-----------------------------------------------------|:-------|:---------|
+| 1. Core Serialization & Framing   | Postcard schemas, sync-header framing, and CRC-16 verification in `control-rs-ets::comms` | FR-1, FR-2, FR-7, NFR-1, NFR-2, NFR-3, C-1, C-2, C-3 | 2 days | Complete |
+| 2. Wire Contract & Golden Vectors | `PROTOCOL_VERSION`, `TargetInfo`, `TargetPanic`, and golden byte vectors                  | FR-4, FR-5, FR-6, FR-9                               | 2 days | Complete |
 
 ---
 
@@ -500,7 +556,7 @@ Target: 90% line coverage of the `comms` module, measured with
 |:---------|:------------------|:----------------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | 1.0      | August 29, 2026   | @MitchellDScott | `HostComms` transport trait, telemetry framing and the `serial2` host transport.                                                                                   |
 | 2.0      | November 8, 2026  | @MitchellDScott | Requirement traceability matrix, PROTOCOL_VERSION and TargetInfo wire contract, and golden wire vectors. Affects C-2, FR-2, FR-3, FR-6, FR-9, NFR-1, NFR-2, NFR-3. |
-| 3.0 | November 18, 2026 | Antigravity | Adopt D6 sync rescan mechanism, report durations in nanoseconds, and relocate protocol limits to §7. Affects FR-7. |
+| 3.0 | November 19, 2026 | Antigravity | Link discovery record schemas to test-suite, add ConstantInfo, and remove target-side ASCII formatting. Affects FR-7. |
 
 ---
 

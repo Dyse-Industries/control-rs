@@ -1,6 +1,6 @@
-# Range-Valued On-Target Property Tests (Design Document)
+# Range-Valued On-Target Property Tests (ets-prop-test)
 
-![Date Badge](https://img.shields.io/badge/Date-October_13,_2026-blue)
+![Date Badge](https://img.shields.io/badge/Date-September_18,_2026-blue)
 ![Author Badge](https://img.shields.io/badge/Author-@MitchellDScott-blueviolet)
 ![Design Status Badge](https://img.shields.io/badge/Design%20Status-Stale-lightgrey)
 
@@ -28,46 +28,46 @@ Usage scenarios:
 
 #### 2.1 Functional Requirements
 
-- **FR-1 - Range-valued numeric substitution**: A numeric value denotes a
+- **FR-1 — Range-valued numeric substitution**: A numeric value denotes a
   closed range of reals and stands in for a scalar wherever crate algorithms
   are already generic over their element type. Algorithms are not rewritten to
   know about ranges.
-- **FR-2 - Sound enclosure**: Evaluating an algorithm on input ranges yields a
+- **FR-2 — Sound enclosure**: Evaluating an algorithm on input ranges yields a
   result range containing every result the scalar algorithm would produce for
   any point in those inputs. Without inclusion a passing test proves nothing.
-- **FR-3 - Enclosure valid under round-to-nearest**: Rounding error committed
+- **FR-3 — Enclosure valid under round-to-nearest**: Rounding error committed
   while computing the enclosure stays inside it, on targets that offer no way
   to change the floating-point rounding mode.
-- **FR-4 - Range verdict**: A property reduces its result range to a pass or
+- **FR-4 — Range verdict**: A property reduces its result range to a pass or
   fail on target. A range that straddles the acceptance bound fails; the check
   does not silently narrow to a midpoint.
-- **FR-5 - Instantiation as ordinary suite entries**: A bounded set of type and
+- **FR-5 — Instantiation as ordinary suite entries**: A bounded set of type and
   dimension instantiations registers as individual ETS test entries, so a
   failure names the instantiation that produced it. The bound is author-supplied,
-  as in published bounded-exhaustive tooling (Politano et al., 2024).
+  as in published bounded-exhaustive tooling [4].
 
 #### 2.2 Non-Functional Requirements
 
-- **NFR-1 - Target execution**: The range type compiles and runs on the crate's
+- **NFR-1 — Target execution**: The range type compiles and runs on the crate's
   embedded targets under `no_std` with no allocation.
-- **NFR-2 - No new dependency**: The capability adds no third-party crate to
+- **NFR-2 — No new dependency**: The capability adds no third-party crate to
   the dependency tree, consistent with the standing rule to minimize
   dependencies.
-- **NFR-3 - Pay-per-use footprint**: Suites that do not instantiate a property
+- **NFR-3 — Pay-per-use footprint**: Suites that do not instantiate a property
   at the range type carry no flash or stack cost for it.
 
 #### 2.3 Constraints
 
-- **C-1 - Elementary arithmetic only**: Ranges support addition, subtraction,
+- **C-1 — Elementary arithmetic only**: Ranges support addition, subtraction,
   multiplication, division, and square root. Transcendental enclosures
   (exponential, logarithm, trigonometry) are out of scope, so the range type
   satisfies the crate's scalar-level bounds but not its full floating-point
   bound.
-- **C-2 - Binary floating-point elements**: `f32` and `f64` only. Fixed-point
+- **C-2 — Binary floating-point elements**: `f32` and `f64` only. Fixed-point
   and complex element types are out of scope.
-- **C-3 - Existing suite registration is unchanged**: No new procedural macro
+- **C-3 — Existing suite registration is unchanged**: No new procedural macro
   and no change to how ETS suites are declared or discovered.
-- **C-4 - Does not replace host oracle validation**: Cross-checks against host
+- **C-4 — Does not replace host oracle validation**: Cross-checks against host
   oracles conformant to `documentation/vv/cross-compare-design.md` remain the
   validation layer; this design adds a verification technique beside them.
 
@@ -88,40 +88,46 @@ property, and `no_std` constraints on the crate's embedded targets.
 
 #### 4.1 The range type
 
+Serves: FR-1, FR-2, NFR-1, NFR-2, C-2
+
 `Interval<T>` holds two endpoints, `lo` and `hi`, with the invariant
-`lo <= hi`. A degenerate interval (`lo == hi`) is an exact scalar, which is how
+`lo <= hi` [1]. A degenerate interval (`lo == hi`) is an exact scalar, which is how
 a property mixes fixed constants with swept inputs. Construction from an
 inverted or NaN pair is rejected rather than silently repaired, so an enclosure
 never begins in a state that cannot be sound.
 
 IEEE Std 1788-2015 specifies interval operations as a layer between hardware
 and language and explicitly "does not define any realization of the basic
-operations as functions in a programming language" (IEEE, 2015). This design
+operations as functions in a programming language" [2]. This design
 follows the standard's arithmetic model for the operations in C-1 and does not
 claim conformance to it.
 
 #### 4.2 Outward rounding
 
+Serves: FR-2, FR-3, NFR-1, C-2
+
 Each operation computes its endpoints in the default round-to-nearest mode and
 then widens: the lower endpoint moves down one representable step, the upper
 endpoint moves up one. The steps come from `next_down` and `next_up` on the
 primitive float types, which implement IEEE 754 `nextDown`/`nextUp` exactly
-(Peters, 2021). They are integer-arithmetic operations on the bit pattern,
+[5]. They are integer-arithmetic operations on the bit pattern,
 which "avoids issues with denormal values potentially flushing to zero during
-floating point arithmetic operations on some platforms" (Peters, 2021): the
+floating point arithmetic operations on some platforms" [5]: the
 reason they behave identically on host and on target.
 
 This is the round-to-nearest emulation of directed rounding that Rump et al.
 describe, chosen because "performing a computation using directed roundings may
 not be supported by the programming language in use, or it may depend on a
 rounding mode change, which usually involves a flush of the processor pipeline"
-(Rump et al., 2009). Rust exposes no portable rounding-mode control, so the
+[3]. Rust exposes no portable rounding-mode control, so the
 question is settled by the language rather than by preference.
 
 Multiplication and division take the extremal combination of endpoint products
 before widening, which is what makes sign-crossing inputs safe.
 
 #### 4.3 Trait participation
+
+Serves: FR-1, C-1, C-2
 
 `Interval<T>` implements the existing `src/math/num_traits` hierarchy up to the
 scalar level, which is the bound the crate's linear-algebra kernels already
@@ -151,6 +157,8 @@ only binary floats have.
 
 #### 4.4 Saturating arithmetic contract
 
+Serves: FR-2, FR-4
+
 `control-rs` numeric abstractions require the `Scalar` trait, which in turn
 incorporates saturating arithmetic operations (`SaturatingAdd`, `SaturatingSub`,
 `SaturatingMul`). For `Interval<T>`:
@@ -166,6 +174,8 @@ incorporates saturating arithmetic operations (`SaturatingAdd`, `SaturatingSub`,
 
 #### 4.5 Suite integration
 
+Serves: FR-4, FR-5, NFR-3, C-3, C-4
+
 A property is an ordinary generic function over the crate's scalar bound. A
 suite entry is a concrete zero-argument function that instantiates that property
 at one element type, one set of dimensions, and one input range, then asserts
@@ -175,20 +185,32 @@ attribute registers, so a failure is attributed by test name with no change to
 the executor.
 
 Input ranges are chosen by equivalence partitioning and boundary value analysis
-(ISO/IEC/IEEE, 2021): a partition per operating regime, plus the endpoints of
+[6]: a partition per operating regime, plus the endpoints of
 each partition as degenerate intervals.
+
+#### 4.6 Error Handling
+
+- `Interval::new(lo, hi)` rejects inverted (`lo > hi`) or `NaN` endpoints by
+  returning `Result<Self, MathError>`.
+- Property verdict evaluation returns a boolean or assertion failure whenever
+  an output interval straddles the acceptance bound or contains non-finite
+  endpoints (`FR-4`).
+
+#### 4.7 Dependencies
+
+No external dependencies are added (`NFR-2`).
 
 ---
 
 ### 5. Alternatives
 
 **Adopt `inari`.** The mature Rust interval library conforms to IEEE Std
-1788.1-2017 (inari, 2026), which makes it the obvious candidate. It cannot run
-here: its supported CPUs are "x86-64 ... AArch64 (ARM64)" (inari, 2026), and the
+1788.1-2017 [7], which makes it the obvious candidate. It cannot run
+here: its supported CPUs are "x86-64 ... AArch64 (ARM64)" [7], and the
 crate's ETS targets are `thumbv7em-none-eabi{,hf}` and
 `riscv32imac-unknown-none-elf`. Its default feature set also brings GMP and MPFR
 through `gmp-mpfr-sys`, and with that feature "target platforms are limited to
-those that are supported by the `gmp-mpfr-sys` crate" (inari, 2026). A
+those that are supported by the `gmp-mpfr-sys` crate" [7]. A
 dependency-tree check confirms the cost: default features pull ten transitive
 crates including a C library build, and disabling them leaves a lean two-crate
 tree that still targets only host architectures. It remains a candidate as a
@@ -197,20 +219,19 @@ host-side cross-check oracle, which is a separate question from this design.
 **Sample the range instead of enclosing it.** Executing a property at every
 input up to a bound is bounded exhaustive testing, justified by the small scope
 hypothesis: "the majority of software defects can be revealed by relatively
-small inputs" (Politano et al., 2024; Coppit et al., 2005). For a continuous
+small inputs" [4], [8]. For a continuous
 numerical range this degrades to sampling, which proves nothing between
 samples, and the sample count multiplies out: "this combinatorial explosion is
 an inevitable consequence of relentlessly increasing a uniform depth-limit for
-exhaustive testing" (Runciman et al., 2008), a serious cost when each execution
+exhaustive testing" [9], a serious cost when each execution
 occupies target hardware. Enumeration is still the right tool for the discrete
 axis, which is why FR-5 keeps it for type and dimension arguments; where
 enumeration of those axes grows too large, covering arrays bound it, since
-"testing all 3-way combinations may detect 90% or more of bugs" (Kuhn et al.,
-2010).
+"testing all 3-way combinations may detect 90% or more of bugs" [10].
 
 **Generate instantiations with a parameterized-test macro.** `rstest` expands a
 value list into "an independent test for each case" and builds matrix tests as
-"the cartesian product of all the values" (rstest, 2026). This is the ergonomic
+"the cartesian product of all the values" [11]. This is the ergonomic
 form of FR-5, but it is a host testing crate and a new dependency, against
 NFR-2 and C-3. Hand-written instantiation thunks cost more keystrokes and no
 dependency.
@@ -218,38 +239,39 @@ dependency.
 **Switch the hardware rounding mode.** Directly setting round-toward-negative
 and round-toward-positive gives the tightest enclosure. Rust exposes no portable
 control over it, and the mode change "usually involves a flush of the processor
-pipeline" (Rump et al., 2009).
+pipeline" [3].
 
 **Widen by a relative factor rather than one step.** Scaling endpoints by a
 relative rounding-error term is the classical emulation and needs no
 `nextUp`/`nextDown`. It is looser: the resulting interval "is twice as wide as
 it needed to be, i.e., 4 ulps (units in the last place) instead of 2 ulps"
-(Rump et al., 2009). Since `next_up`/`next_down` are available in the core
+[3]. Since `next_up`/`next_down` are available in the core
 library, the looser form buys nothing.
 
 ---
 
 ### 6. Verification & Validation
 
-#### 6.1 Approach
+#### 6.1 Verification
 
-Confirm the range type never reports a sound-looking enclosure that excludes a
-reachable scalar result, and that it executes on the ETS targets.
-
-| Method | Mechanism |
-|:-------|:----------|
-| Requirements-based test | `#[test]` over construction, ordering and each arithmetic operation, including sign-crossing and degenerate inputs |
-| Property-based test | `proptest` asserting the inclusion property against sampled scalar evaluations |
-| Metamorphic relation | `proptest` over transformed inputs: degenerate intervals reproduce scalar arithmetic, and widening inputs never narrows outputs |
-| On-target execution | ETS suite exercising the same properties under QEMU and on physical Teensy 4.1 hardware |
-| Static analysis | `cargo clippy-ci` and source inspection for added dependencies and per-use footprint |
-| Compile-time shape check | Suite registration compiles unchanged; elementary arithmetic traits only; binary floats only |
-| Inspection | Design documentation verification of oracle validation separation |
-| Coverage measurement | `cargo coverage` reporting statement coverage for `src/math` |
+| Condition | Requirement | Method | Target | Criterion |
+|:----------|:------------|:-------|:-------|:----------|
+| VC-1.1 | FR-1 | `libtest` | `math::interval::tests::test_scalar_trait_substitution` | `Interval<T>` substitutes for scalar element types in generic linear-algebra kernels without algorithm modification; FR-1 holds iff this condition holds |
+| VC-2.1 | FR-2 | `libtest` | `math::interval::tests::proptest_enclosure_inclusion` | Sampled scalar evaluations across input intervals lie within the computed result interval; FR-2 holds iff this condition holds |
+| VC-3.1 | FR-3 | `libtest` | `math::interval::tests::test_outward_rounding_next_up_down` | Elementary operations widen lower endpoints by `next_down` and upper endpoints by `next_up` under round-to-nearest; FR-3 holds iff this condition holds |
+| VC-4.1 | FR-4 | `libtest` | `math::interval::tests::test_range_verdict_straddling_and_infinite` | Intervals straddling an acceptance bound or saturating to infinity fail the property check; FR-4 holds iff this condition holds |
+| VC-5.1 | FR-5 | `libtest` | `math::interval::tests::test_suite_instantiation_entries` | Type and dimension instantiations register as distinct zero-argument ETS test entries; FR-5 holds iff this condition holds |
+| VC-6.1 | NFR-1 | `gate` | `build` | `Interval<T>` compiles and runs on embedded targets under `#![no_std]` with zero heap allocation; NFR-1 holds iff this condition holds |
+| VC-7.1 | NFR-2 | `gate` | `deny` | Adding `Interval<T>` introduces zero third-party crates into the dependency tree; NFR-2 holds iff this condition holds |
+| VC-8.1 | NFR-3 | `gate` | `build` | Suites that do not instantiate `Interval<T>` incur zero Flash or stack overhead; NFR-3 holds iff this condition holds |
+| VC-9.1 | C-1 | `libtest` | `math::interval::tests::test_elementary_arithmetic_bounds` | `Interval<T>` implements `Scalar` and `Radical` without implementing `Exponential`, `Trig`, or `Float`; C-1 holds iff this condition holds |
+| VC-10.1 | C-2 | `libtest` | `math::interval::tests::test_binary_float_elements_only` | `Interval<T>` is implemented strictly for `f32` and `f64`; C-2 holds iff this condition holds |
+| VC-11.1 | C-3 | `gate` | `build` | Existing `#[ets_suite]` macro and discovery section ABI remain unchanged; C-3 holds iff this condition holds |
+| VC-12.1 | C-4 | `gate` | `cross-compare` | Host oracle differential validation via `control-rs-compare` remains active alongside range-valued property tests; C-4 holds iff this condition holds |
 
 Target: 90% statement coverage of the range type once it exists, measured
-with `cargo coverage`. Excluded: `Debug` / `Display`. No executable exists
-surface to cover at this revision.
+with `cargo coverage`. Excluded: `Debug` / `Display`. No executable surface
+exists to cover at this revision.
 
 A range-valued property replaces any sampled test whose kernel is generic over
 the scalar bound, requiring the property test to reach the same verdict on the
@@ -272,9 +294,9 @@ never by exact equality.
 
 #### 6.3 Limits
 
-- **FR-1..FR-5, NFR-1..NFR-3, C-1..C-3**: no range type in `src/math` and no
-  test covers them. Planned methods in 6.2 are the contract if the type is
-  ever built.
+- **Deferred implementation (`FR-1`..`FR-5`, `NFR-1`..`NFR-3`, `C-1`..`C-3`)**:
+  no range type in `src/math` and no test covers them. Planned methods in §6.1
+  and §6.2 are the contract if the type is ever built.
 - Conformance to IEEE Std 1788-2015 is not claimed.
 - Enclosure tightness over long operation sequences is not bounded.
 
@@ -284,7 +306,7 @@ never by exact equality.
 
 A range value is two scalars, so storage doubles and arithmetic costs roughly
 two to four scalar operations plus two bit-pattern steps per result. The steps
-are integer operations, not floating-point ones (Peters, 2021). Per NFR-3, cost
+are integer operations, not floating-point ones [5]. Per NFR-3, cost
 is confined to suites that instantiate a property at the range type. The flash
 and stack cost of range-valued evaluation relative to scalar evaluation on a
 Cortex-M target is a measurement that has not been taken.
@@ -323,12 +345,11 @@ Cortex-M target is a measurement that has not been taken.
 
 ### 9. Development Plan
 
-| Task / Feature | Description | Estimated Effort (1-10) |
-|:---------------|:------------|:------------------------|
-| Phase 1: Range type and rounding | `Interval<T>`, construction invariants, outward-rounded arithmetic and `sqrt`, the local step trait for `f32`/`f64` | 4 |
-| Phase 2: Trait integration | Implement the §4.3 trait rows; confirm existing scalar-bounded kernels instantiate at the range type | 3 |
-| Phase 3: Suite convention | Verdict helper, instantiation thunks, one ETS suite on both targets | 3 |
-| Phase 4: Verification | §6 unit, property, and metamorphic tests; replace one sampled numerical-model test; measure footprint | 4 |
+| Phase | Delivers | Requirements | Effort | Status |
+|:------|:---------|:-------------|:-------|:-------|
+| 1. Range Type & Outward Rounding | `Interval<T>`, construction invariants, outward-rounded arithmetic and `sqrt`, local step trait for `f32`/`f64` | FR-2, FR-3, NFR-1, NFR-2, C-2 | 4 days | Planned |
+| 2. Trait Integration | Implement §4.3 `Scalar` and `Radical` trait hierarchy and saturating contract (§4.4) | FR-1, C-1 | 3 days | Planned |
+| 3. Suite Convention & Verdicts | Range verdict helper, instantiation thunks, and ETS suite integration | FR-4, FR-5, NFR-3, C-3, C-4 | 3 days | Planned |
 
 ---
 
@@ -339,6 +360,7 @@ Cortex-M target is a measurement that has not been taken.
 | 1.0      | September 18, 2026 | @MitchellDScott | Range-valued property tests for ETS suites. |
 | 2.0      | September 25, 2026 | @MitchellDScott | Deferred: removed from the roadmap.         |
 | 3.0      | September 28, 2026 | @MitchellDScott | Saturating arithmetic contract (§4.4).      |
+| 4.0 | November 19, 2026 | Antigravity | Add verification condition table, IEEE numeric citations, and canonical header ID. |
 
 ---
 

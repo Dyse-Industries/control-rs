@@ -106,6 +106,11 @@ pub trait CPUProfiler {
         true
     }
 
+    /// Bit width $w$ of the hardware cycle counter (`32` for DWT/`mpccr`, `64` for RISC-V `mcycle`, `0` when absent).
+    fn counter_width(&self) -> u8 {
+        if self.has_clock() { 64 } else { 0 }
+    }
+
     /// Disables interrupts and runs the given closure, returning its result.
     fn disable_interrupts<F, R>(&self, f: F) -> R
     where
@@ -154,7 +159,12 @@ pub trait CPUProfiler {
         let t1 = self.get_nanos();
         let c1 = self.get_cycles();
         // Difference modulo 2^w ensures wrapped counter reads report true count.
-        (c1.wrapping_sub(c0), t1.saturating_sub(t0))
+        let mask = match self.counter_width() {
+            0 => 0,
+            w if w >= 64 => u64::MAX,
+            w => (1u64 << w) - 1,
+        };
+        ((c1.wrapping_sub(c0)) & mask, t1.saturating_sub(t0))
     }
 
     /// Executes a closure inside a stack-painted bracket, returning the closure result and peak stack usage in bytes.
@@ -229,12 +239,12 @@ an immediate `HardFault` or trap upon return.
 
 #### 4.2. Default Architecture Profilers and Dependency Gating
 
-Serves: FR-1, FR-7, FR-8, C-2
+Serves: FR-1, FR-2, FR-7, FR-8, C-2
 
 To provide out-of-the-box convenience without forcing architecture dependencies
 on custom platforms, `control-rs-ets` supplies optional default reference implementations:
-* `CortexMProfiler`: Uses standard ARM DWT cycle counting, SysTick timing, `cortex_m::interrupt` critical sections (`disable_interrupts`, `disable_interrupts_permanently`), and `SCB::sys_reset` (`reset`).
-* `RiscvProfiler`: Uses standard RISC-V `mcycle` and `time` CSR registers and `riscv::interrupt` global interrupt masking (`disable_interrupts`, `disable_interrupts_permanently`).
+* `CortexMProfiler`: Uses standard 32-bit ARM DWT cycle counting (`counter_width() -> 32` on ARMv7-M/v8-M; `has_clock() -> false` and `counter_width() -> 0` on ARMv6-M), 24-bit `SysTick` down-counter timing reconciled with millisecond ticks via `calculate_systick_nanos`, `cortex_m::interrupt::free` critical sections (`disable_interrupts`, `disable_interrupts_permanently`), and `SCB::sys_reset` (`reset`). Target setup unlocks CoreSight DWT (`DWT_LAR` at `0xE000_1FB0 = 0xC5AC_CE55` on Cortex-M7) before enabling `DEMCR.TRCENA` and `DWT_CTRL.CYCCNTENA`.
+* `RiscvProfiler`: Uses standard 64-bit RISC-V `mcycle` (`mcycle::read64()` on RV32, `counter_width() -> 64`) and `time` CSR registers (`time::read64()` on RV32) scaled by the platform `timebase_hz` via quotient-remainder arithmetic (`(ticks / f_t) * 1_000_000_000 + ((ticks % f_t) * 1_000_000_000) / f_t`) to prevent 64-bit multiplication saturation, and `riscv::interrupt::free` nested interrupt masking (`disable_interrupts`, `disable_interrupts_permanently`).
 * `HostCPUProfiler`: Provides a zeroed mock implementation for host-side testing.
 
 To prevent architecture-specific crates from being compiled on incompatible platforms or
@@ -245,6 +255,45 @@ target architecture `cfg` attributes (without combining arch and feature flags):
 * Host builds (`x86_64`, `aarch64`) compile `control-rs-ets` with zero architecture dependencies.
 
 ```rust
+pub const MAX_SYSTICK_RETRIES: usize = 8;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SysTickReading {
+    pub current: u32,
+    pub pending: bool,
+}
+
+pub fn calculate_systick_nanos(
+    ms: u64,
+    reading: SysTickReading,
+    reload: u32,
+    clock_frequency_hz: u32,
+) -> u64;
+
+#[cfg(target_arch = "arm")]
+pub struct CortexMProfiler {
+    clock_frequency: u32,
+    ticks: &'static core::sync::atomic::AtomicU32,
+}
+
+#[cfg(target_arch = "arm")]
+impl CortexMProfiler {
+    pub const fn new(
+        clock_frequency: u32,
+        ticks: &'static core::sync::atomic::AtomicU32,
+    ) -> Self;
+}
+
+#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
+pub struct RiscvProfiler {
+    timebase_hz: u32,
+}
+
+#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
+impl RiscvProfiler {
+    pub const fn new(timebase_hz: u32) -> Self;
+}
+
 pub struct HostCPUProfiler;
 
 impl CPUProfiler for HostCPUProfiler {
@@ -257,61 +306,123 @@ impl CPUProfiler for HostCPUProfiler {
 }
 ```
 
+`calculate_systick_nanos` computes sub-millisecond elapsed nanoseconds directly
+from the 24-bit down-counter delta `cycles = reload.saturating_sub(reading.current)`
+as `(u64::from(cycles) * 1_000_000_000) / u64::from(clock_frequency_hz)`,
+preserving full $1/f$ cycle resolution without microsecond truncation or `u64`
+overflow ($\text{cycles} < 2^{24} \implies \text{cycles} \times 10^9 < 1.68 \times 10^{16} \ll 2^{64}-1$).
+
 ---
 
 #### 4.3. Board-Level and Custom Target Implementations
 
-Serves: FR-1, FR-7, FR-8, C-2
+Serves: FR-1, FR-2, FR-3, FR-4, FR-7, FR-8, C-2
 
 The fundamental motivation for the `CPUProfiler` trait is supporting diverse
 processors and board-level hardware environments without burdening callers
-with vendor peripheral drivers. Where an implementation lives depends on the
+with vendor peripheral drivers. Board-specific identity metadata (`board_id`,
+`core_clock_hz`, `fpu_flags`) lives in `BoardInfo`
+([ets-executive-design.md](ets-executive-design.md) §4.6) so profiler backends
+remain reusable across boards. Where an implementation lives depends on the
 target:
 * **Standard Cores**: May use the built-in `CortexMProfiler` or `RiscvProfiler`.
-* **Non-Standard & Diverse Silicon (for example, ARMv6-M)**: Silicon lacking DWT (such
-  as Cortex-M0/M0+, RP2040, or STM32F0) or targets running under an RTOS provide
-  their own `CPUProfiler` implementation in their application or board-support crate.
+* **Non-Standard & Diverse Silicon (for example, ARMv6-M or ESP32-C6)**: Silicon
+  lacking DWT (such as Cortex-M0/M0+, RP2040, or STM32F0), RISC-V cores with custom
+  performance counters (such as ESP32-C6 HP core, which uses 32-bit CSR `mpccr` at
+  `0x7E2` and the memory-mapped 16 MHz `SYSTIMER` instead of `mcycle`/`time`), or
+  targets running under an RTOS provide their own `CPUProfiler` implementation in
+  their application or board-support crate.
 
-For example, on an ARMv6-M RP2040 target, the board crate provides a custom
-profiler using the RP2040 64-bit microsecond hardware timer:
+For example, on an ARMv6-M RP2040 target (which has no hardware cycle counter),
+the board crate reports `has_clock() -> false` and reads the RP2040 64-bit
+1 MHz hardware timer via lock-free raw register reads (`TIMERAWH` at
+`0x4005_4024` and `TIMERAWL` at `0x4005_4028`):
 
 ```rust
-pub struct Rp2040Profiler {
-    core_freq_hz: u32,
-}
+pub struct Rp2040Profiler;
 
 impl CPUProfiler for Rp2040Profiler {
     fn has_clock(&self) -> bool {
-        true
+        false
+    }
+
+    fn counter_width(&self) -> u8 {
+        0
     }
 
     fn get_cycles(&self) -> u64 {
-        // Derive execution cycles from the 64-bit hardware microsecond timer
-        self.get_nanos() * (self.core_freq_hz as u64) / 1_000_000_000
+        0
     }
 
     fn get_nanos(&self) -> u64 {
-        // Read RP2040 hardware timer registers (TIMEHW / TIMELW)
-        let timer_hw = 0x4005_4008 as *const u32;
-        let timer_lw = 0x4005_400C as *const u32;
+        // Lock-free high-low-high read of RP2040 raw 1 MHz timer (TIMERAWH / TIMERAWL)
+        let timerawh = 0x4005_4024 as *const u32;
+        let timerawl = 0x4005_4028 as *const u32;
         unsafe {
-            let high = core::ptr::read_volatile(timer_hw) as u64;
-            let low = core::ptr::read_volatile(timer_lw) as u64;
-            ((high << 32) | low) * 1000
+            loop {
+                let hi1 = core::ptr::read_volatile(timerawh) as u64;
+                let lo = core::ptr::read_volatile(timerawl) as u64;
+                let hi2 = core::ptr::read_volatile(timerawh) as u64;
+                if hi1 == hi2 {
+                    return ((hi1 << 32) | lo).saturating_mul(1000);
+                }
+            }
         }
     }
 
     fn get_sp(&self) -> usize {
         let sp: usize;
         unsafe {
-            core::arch::asm!("mov {}, sp", out(reg) sp);
+            core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags));
         }
         sp
     }
 
     fn get_stack_end(&self) -> usize {
-        unsafe extern "C" { static mut _stack_end: u32; }
+        unsafe extern "C" { static _stack_end: u32; }
         core::ptr::addr_of!(_stack_end) as usize
+    }
+
+    #[inline(always)]
+    unsafe fn paint_stack(&self, sp: usize) {
+        let stack_end = self.get_stack_end();
+        if sp <= stack_end {
+            return;
+        }
+        let sentinel: u32 = 0xCDCD_CDCD;
+        let ptr = stack_end;
+        unsafe {
+            core::arch::asm!(
+                "2:",
+                "cmp {ptr}, {sp}",
+                "bhs 3f",
+                "str {sentinel}, [{ptr}]",
+                "adds {ptr}, {ptr}, #4",
+                "b 2b",
+                "3:",
+                ptr = inout(reg) ptr => _,
+                sp = in(reg) sp,
+                sentinel = in(reg) sentinel,
+                options(nostack),
+            );
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn read_stack_peak(&self, sp: usize) -> u32 {
+        let stack_end = self.get_stack_end();
+        if sp <= stack_end {
+            return 0;
+        }
+        let mut ptr = stack_end as *const u32;
+        let limit = sp as *const u32;
+        while ptr < limit {
+            if unsafe { core::ptr::read_volatile(ptr) } != 0xCDCD_CDCD {
+                break;
+            }
+            ptr = unsafe { ptr.add(1) };
+        }
+        sp.saturating_sub(ptr as usize) as u32
     }
 
     fn disable_interrupts<F, R>(&self, f: F) -> R
@@ -334,7 +445,24 @@ impl CPUProfiler for Rp2040Profiler {
 `reset()` performs a host-commanded warm reboot. ETS's panic path calls it
 after the host sends `Command::TryReset`; on Cortex-M it is
 `SCB::sys_reset`, which can leave peripherals and active DMA running
-(`embedded-test-server-design.md` §4.6).
+([embedded-test-server-design.md](embedded-test-server-design.md) §4.6).
+
+#### 4.4. Error Handling
+
+- Profiler trait methods are infallible so measurement brackets never allocate
+  or branch on `Result` inside critical sections.
+- Targets without a cycle counter report `has_clock() -> false`,
+  `counter_width() -> 0`, and `get_cycles() -> 0`.
+- `calculate_systick_nanos` guards against `clock_frequency_hz == 0` via checked
+  division (`unwrap_or(0)`), and `paint_stack` / `read_stack_peak` clamp to a
+  `0 B` no-op when `sp <= stack_end`.
+
+#### 4.5. Dependencies
+
+| Crate | Features | `no_std` | Justification |
+|:------|:---------|:---------|:--------------|
+| `cortex-m` | default (`#[cfg(target_arch = "arm")]`) | Yes | DWT `CYCCNT`, `SysTick`, `SCB::sys_reset`, and `interrupt::free` critical sections [1]. |
+| `riscv` | default (`#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]`) | Yes | `mcycle` and `time` CSR reads and `interrupt::free` critical sections. |
 
 ---
 
@@ -381,26 +509,26 @@ after the host sends `Command::TryReset`; on Cortex-M it is
 
 | Condition | Requirement | Method    | Target                                                                                          | Criterion                                                                                                       |
 |:----------|:------------|:----------|:------------------------------------------------------------------------------------------------|:------------------------------------------------------------------------------------------------|
-| VC-1.2    | FR-1        | `gate`    | `build`                                                                                         | ARMv6-M (`thumbv6m-none-eabi`) compiles cleanly without DWT dependencies with `has_clock` returning false       |
+| VC-1.2    | FR-1        | `gate`    | `build`                                                                                         | ARMv6-M (`thumbv6m-none-eabi`) compiles cleanly without DWT dependencies with `has_clock` returning false; FR-1 holds iff both conditions hold |
 | VC-1.3    | FR-1        | `gate`    | `virtual-ets`                                                                                   | On target, cycles advance monotonically across a known delay |
-| VC-2.1    | FR-2        | `gate`    | `virtual-ets`                                                                                   | On target, elapsed nanoseconds advance monotonically          |
+| VC-2.1    | FR-2        | `gate`    | `virtual-ets`                                                                                   | On target, elapsed nanoseconds advance monotonically; FR-2 holds iff all conditions hold |
 | VC-2.2    | FR-2        | `libtest` | `control_rs_ets::profiler::tests::test_systick_nanos_boundary_cases`                            | Sub-microsecond and rollover boundary timer samples convert cleanly without arithmetic underflow or timestamp jitter |
 | VC-2.3    | FR-2        | `libtest` | `control_rs_ets::profiler::tests::test_naive_systick_rollover_flaw_and_hardened_resolution`     | SysTick hardware counter reload and pending IRQ rollovers do not cause backward time jumps or non-monotonic values |
-| VC-3.1    | FR-3        | `gate`    | `virtual-ets`                                                                                   | On target, `get_sp` lies within the linker stack limits  |
-| VC-4.1    | FR-4        | `libtest` | `control_rs_ets::profiler::tests::test_default_profiler_methods`                                 | Stack sentinel painting and peak scanning on synthetic buffer detects watermark displacement without corruption |
+| VC-3.1    | FR-3        | `gate`    | `virtual-ets`                                                                                   | On target, `get_sp` lies within the linker stack limits; FR-3 holds iff this condition holds |
+| VC-4.1    | FR-4        | `libtest` | `control_rs_ets::profiler::tests::test_default_profiler_methods`                                 | Stack sentinel painting and peak scanning on synthetic buffer detects watermark displacement without corruption; FR-4 holds iff all conditions hold |
 | VC-4.2    | FR-4        | `gate`    | `virtual-ets`                                                                                   | On target, the measured peak covers real call frames      |
-| VC-4.3    | FR-4, NFR-2 | `libtest` | `control_rs_ets::profiler::tests::test_stack_paint_exhaustion_clamp` | When `sp` is at or below `stack_end`, `paint_stack` writes no memory and `read_stack_peak` returns 0 |
+| VC-4.3    | FR-4, NFR-2 | `libtest` | `control_rs_ets::profiler::tests::test_stack_paint_exhaustion_clamp` | When `sp` is at or below `stack_end`, `paint_stack` writes no memory and `read_stack_peak` returns 0; NFR-2 holds iff both conditions hold |
 | VC-4.4    | FR-4        | `libtest` | `control_rs_ets::profiler::tests::test_default_profiler_methods`                                 | Untouched sentinel words remain intact during high-watermark scanning, reporting zero usage (0 B) when no frames are displaced |
-| VC-7.1    | FR-7        | `libtest` | `control_rs_ets::profiler::tests::test_default_profiler_methods`                                 | `disable_interrupts` executes the supplied closure and returns its value, and `disable_interrupts_permanently` completes without panic |
+| VC-7.1    | FR-7        | `libtest` | `control_rs_ets::profiler::tests::test_default_profiler_methods`                                 | `disable_interrupts` executes the supplied closure and returns its value, and `disable_interrupts_permanently` completes without panic; FR-7 holds iff both conditions hold |
 | VC-7.2    | FR-7        | `gate`    | `virtual-ets`                                                                                   | On target, `disable_interrupts` masks hardware interrupts during test execution and restores interrupt state upon return |
-| VC-7.3    | FR-9        | `libtest` | `control_rs_ets::profiler::tests::test_run_profiled_composition`                                 | `run_profiled` verifies call order, asserts interrupts disabled across `run_clock`, and returns accurate `TestMetrics` |
+| VC-7.3    | FR-9        | `libtest` | `control_rs_ets::profiler::tests::test_run_profiled_composition`                                 | `run_profiled` verifies call order, asserts interrupts disabled across `run_clock`, and returns accurate `TestMetrics`; FR-9 holds iff both conditions hold |
 | VC-7.4    | FR-9        | `libtest` | `control_rs_ets::profiler::tests::test_run_profiled_unmasked_composition`                        | `run_profiled_unmasked` verifies call order, asserts interrupts remain unmasked across `run_clock`, and returns accurate `TestMetrics` |
-| VC-8.1    | FR-8        | `libtest` | `control_rs_ets::util::tests::test_handle_failure_comms_disabled`                               | Target reset and exit hooks are invoked on catastrophic failure and virtual runner teardown |
+| VC-8.1    | FR-8        | `libtest` | `control_rs_ets::util::tests::test_handle_failure_comms_disabled`                               | Target reset and exit hooks are invoked on catastrophic failure and virtual runner teardown; FR-8 holds iff both conditions hold |
 | VC-8.2    | FR-8        | `gate`    | `virtual-ets`                                                                                   | On target under QEMU, `exit` and `reset` hooks cleanly terminate or restart the virtual target |
-| VC-10.1   | NFR-1       | `gate`    | `virtual-ets` | Cycle and nanosecond hooks execute deterministically without dynamic allocation or unbounded loops across target architectures |
+| VC-10.1   | NFR-1       | `gate`    | `virtual-ets` | Cycle and nanosecond hooks execute deterministically without dynamic allocation or unbounded loops across target architectures; NFR-1 holds iff this condition holds |
 | VC-11.1   | NFR-2       | `libtest` | `control_rs_ets::profiler::tests::test_default_profiler_methods`                                 | Sentinel writes operate strictly within `[stack_end, sp]`, never writing above `sp`                                  |
-| VC-12.1   | C-1         | `gate`    | `clippy`                                                                                        | The `clippy` quality gate outcome reports `Pass`, verifying `#![no_std]` without heap allocation                |
-| VC-13.1   | C-2         | `gate`    | `build`, `virtual-ets` | `control-rs-ets` compiles for the host and links into the QEMU firmware for `thumbv7em-none-eabihf`, `thumbv7em-none-eabi`, `riscv32imac-unknown-none-elf` and `riscv64gc-unknown-none-elf` |
+| VC-12.1   | C-1         | `gate`    | `clippy`                                                                                        | The `clippy` quality gate outcome reports `Pass`, verifying `#![no_std]` without heap allocation; C-1 holds iff this condition holds |
+| VC-13.1   | C-2         | `gate`    | `build`, `virtual-ets` | `control-rs-ets` compiles for the host and links into the QEMU firmware for `thumbv7em-none-eabihf`, `thumbv7em-none-eabi`, `riscv32imac-unknown-none-elf` and `riscv64gc-unknown-none-elf`; C-2 holds iff this condition holds |
 
 #### 6.2 Acceptance
 
@@ -451,7 +579,7 @@ $r$ dominate relative error.
 - **Agreement floor**: Below $100(r + \delta/f)$, tare dispatch overhead $\delta$ and timer quantization $r$ exceed 1% relative error.
 - **Maximum masked duration (D3)**: The hardware down-counter covers one tick interval $T_{\text{tick}}$ ($1\ \text{ms}$ nominal); `get_nanos()` recovers at most one pending rollover flag without interrupts. Masked cases longer than $T_{\text{tick}}$ report valid cycle counts up to $(2^w - 1)/f$, but wall-clock duration under-reports unless unmasked.
 - **Zero-frame stack guard**: Using `options(nostack)` with scratch registers ensures no stack frame or return address is allocated below `sp`, guaranteeing true 0 B guard for leaf calls.
-- **FPU exception frame**: Cores with an active FPU push an extended frame of 26 words ($104/108\ \text{B}$) [13, §B1.5.7] during hardware exception entry.
+- **FPU exception frame**: Cores with an active FPU push an extended frame of 26 words ($104/108\ \text{B}$) [13] (§B1.5.7) during hardware exception entry.
 
 ---
 
@@ -475,10 +603,10 @@ $r$ dominate relative error.
 
 | Phase | Delivers | Requirements | Effort | Status |
 |:------|:---------|:-------------|:-------|:-------|
-| 1. Core Trait & Hardware Target Impls | `CPUProfiler` trait and `HostCPUProfiler` mock | FR-1, FR-2, FR-3, FR-4, FR-7, FR-8, NFR-1, NFR-2, C-1 | 3 days | Shipped |
-| 2. Architecture Compatibility & Fallback | ARMv6-M (`has_clock` false), RISC-V, ARMv7-M, ARMv8-M support | FR-1, C-2 | 2 days | Shipped |
-| 3. Hardware SysTick Resolution & Rollover Hardening | `calculate_systick_nanos`, pending IRQ rollover detection | FR-2, NFR-1 | 2 days | Shipped |
-| 4. Stack High-Watermark Painting & Bounds Inspection | `paint_stack`, `read_stack_peak`, safety margin bounds | FR-3, FR-4, NFR-2 | 2 days | Shipped |
+| 1. Core Trait & Hardware Target Impls | `CPUProfiler` trait and `HostCPUProfiler` mock | FR-1, FR-2, FR-3, FR-4, FR-7, FR-8, NFR-1, NFR-2, C-1 | 3 days | Complete |
+| 2. Architecture Compatibility & Fallback | ARMv6-M (`has_clock` false), RISC-V, ARMv7-M, ARMv8-M support | FR-1, C-2 | 2 days | Complete |
+| 3. Hardware SysTick Resolution & Rollover Hardening | `calculate_systick_nanos`, pending IRQ rollover detection | FR-2, NFR-1 | 2 days | Complete |
+| 4. Stack High-Watermark Painting & Bounds Inspection | `paint_stack`, `read_stack_peak`, safety margin bounds | FR-3, FR-4, NFR-2 | 2 days | Complete |
 | 5. Composed Execution Runners | `run_profiled`, `run_profiled_unmasked`, and `TestMetrics` in profiler | FR-9 | 1 day | Planned |
 
 ---
@@ -489,7 +617,7 @@ $r$ dominate relative error.
 |:---------|:-------------------|:----------------|:-------------------------------------------------------------------|
 | 1.0      | August 29, 2026    | @MitchellDScott | `CPUProfiler` trait with DWT and `mcycle` cycle counters.          |
 | 2.0 | November 8, 2026 | @MitchellDScott, Claude Opus 5.5, Antigravity | Bound strictly to hardware CPUProfiler hooks (cycles, nanoseconds, stack painting/bounds, interrupt isolation, target reset/exit). Pruned CycleClock, JitterStats, and ProfileStats to ETS-3. Affects FR-1, FR-5, FR-6, FR-7, FR-8. |
-| 3.0 | November 18, 2026 | Antigravity | Report durations in nanoseconds, calculate cycles modulo 2^w, and specify limits in §7. Affects FR-9. |
+| 3.0 | November 19, 2026 | Antigravity | Mask cycle deltas modulo 2^w, fix RP2040 timer reads, and specify profiler signatures. Affects FR-9. |
 
 ---
 

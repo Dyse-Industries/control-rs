@@ -32,6 +32,12 @@ flowchart LR
 
 ## 2. Stakeholders
 
+| Stakeholder | Role & Operational Need |
+|:------------|:------------------------|
+| **Control Systems Engineer** | Verifies numerical realization, benchmarks execution timing on target silicon, streams plant telemetry, and tunes controller parameters live. |
+| **Embedded Firmware Engineer** | Integrates `#![no_std]` test suites across target architectures, isolates hardware faults, and validates stack and Flash memory envelopes. |
+| **Automated CI / Verification Runner** | Executes headless target test suites under instruction-set emulation (QEMU) and on attached hardware rigs with deterministic verdicts. |
+
 ---
 
 ## 3. Operational Scenarios
@@ -39,7 +45,7 @@ flowchart LR
 | #     | Scenario                 | Configuration                                        | Interface Boundary                                    | Operational Objective                            |
 |:------|:-------------------------|:-----------------------------------------------------|:------------------------------------------------------|:-------------------------------------------------|
 | **1** | **Unit Test**            | Host Native                                          | Test selection → Pass/fail verdict                    | Verify mathematical algorithms and realization   |
-| **2** | **Emulator**             | Host + QEMU                                          | Semihosting link commands → Summary telemetry         | Pre-silicon execution on target ISA targets      |
+| **2** | **Emulator**             | Host + QEMU                                          | Emulated serial commands → Summary telemetry          | Pre-silicon execution on target ISA targets      |
 | **3** | **Device Under Test**    | Physical Silicon (USB CDC / UART)                    | Benchmark command → Cycle count, duration, stack peak | Verify execution bounds on target hardware       |
 | **4** | **Hardware in the Loop** | Modified DUT (Plant Sim) or Unmodified DUT (ETS Rig) | State injection ↔ Actuator commands & step telemetry  | Validate closed-loop timing and safe state fault |
 | **5** | **Data Acquisition**     | Silicon with Plant Peripherals                       | Stimulus pattern → High-rate telemetry stream         | Stream high-rate state for model identification  |
@@ -75,7 +81,7 @@ flowchart LR
             VCHIP[["Firmware Image + ETS<br/>2. Emulates Core & Peripherals<br/>3. Runs Suites & Terminates"]]
         end
 
-        RUNNER <-->|" Semihosting Link "| VCHIP
+        RUNNER <-->|" Emulated Serial Link "| VCHIP
         VCHIP -.->|" Execution Results & Exit Code "| RUNNER
     end
 ```

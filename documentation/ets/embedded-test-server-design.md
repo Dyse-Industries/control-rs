@@ -30,40 +30,39 @@ usage and scenarios described in [ConOps](ConOps.md).
 
 #### 2.1 Functional Requirements
 
-- **FR-1 - Self-contained target discovery**: The target must report all
+- **FR-1 — Self-contained target discovery**: The target must report all
   compiled suites, test cases, compile-time constants, adjustable parameters
   and their source documentation over the communication link on request. The
   host must not require access to source files, debug symbols or the compiled
   ELF binary to discover or interpret tests and parameters.
-- **FR-2 - On-demand selective execution**: The target must remain idle between
+- **FR-2 — On-demand selective execution**: The target must remain idle between
   commands and execute only the specific test or benchmark case requested by the
   host. Unrequested cases must never be executed automatically.
-- **FR-3 - Verdict and fault attribution**: Every executed case must produce a
+- **FR-3 — Verdict and fault attribution**: Every executed case must produce a
   pass or fail verdict attributed to that case over the host link. If a running
   case panics or triggers a hardware fault, the target must capture and transmit
   the fault location and diagnostic message attributed to that case before
   resetting or halting.
-- **FR-4 - No central test suite registration**: Firmware binaries must
-  automatically include all suites (user modules and opt-in `control-rs` library
-  suites) without maintaining a central registration list in the application
-  entrypoint.
-- **FR-5 - Emulated target execution**: Target test firmware must execute under
+- **FR-4 — No central test suite registration**: Firmware binaries must
+  automatically include all suites declared in the firmware image without
+  maintaining a central registration list in the application entrypoint.
+- **FR-5 — Emulated target execution**: Target test firmware must execute under
   instruction-set emulation (QEMU) using a host byte-stream link with the same
   protocol and discovery behavior as physical silicon.
-- **FR-6 - Remote lifecycle control**: The target must service host requests to
+- **FR-6 — Remote lifecycle control**: The target must service host requests to
   perform a warm system reset on hardware with an exit code in virtualized
   environments.
-- **FR-7 - Execution cycle and duration measurement**: When profiling is
+- **FR-7 — Execution cycle and duration measurement**: When profiling is
   requested, the target must measure and report elapsed CPU clock cycles and
   monotonic wall-clock duration for the executed case. On architectures lacking
   a hardware cycle counter, the target must report clock absence rather than
   failing compilation or execution.
-- **FR-8 - Peak stack consumption measurement**: When profiling is requested
+- **FR-8 — Peak stack consumption measurement**: When profiling is requested
   (`Profile::Full` or `Profile::Unmasked`), the target must measure and report
   the maximum stack memory consumed during case execution without corrupting
   active
   stack frames.
-- **FR-9 - Interrupt-isolated measurement**: Under default `Profile::Full`
+- **FR-9 — Interrupt-isolated measurement**: Under default `Profile::Full`
   profiling,
   case execution must mask preempting interrupts across the measured region;
   under
@@ -72,25 +71,25 @@ usage and scenarios described in [ConOps](ConOps.md).
   execution and capture real-world ISR latency; under `Profile::Off`, profiling
   is
   omitted.
-- **FR-10 - Target hardware identity reporting**: The target must report its
+- **FR-10 — Target hardware identity reporting**: The target must report its
   board identity, core clock frequency and hardware capability flags over the
   link so the host can interpret timing measurements and platform capabilities
   without out-of-band assumptions.
-- **FR-11 - Resilient framed telemetry streaming**: The target must stream
+- **FR-11 — Resilient framed telemetry streaming**: The target must stream
   timestamped, labeled records over a framed byte link that detects byte
   corruption and resynchronizes on the next frame boundary without dropping
   the session.
-- **FR-12 - Test Output Logging**: User test cases must have a mechanism to
+- **FR-12 — Test Output Logging**: User test cases must have a mechanism to
   stream diagnostic logs from inside the tests back to the host over the
   communication link. A `HostComms` implementation may carry the firmware's
   own log output on the same link, and the host separates that text from
   telemetry frames. ETS defines no log API.
-- **FR-13 - Live type-checked parameter tuning**: The target must apply
+- **FR-13 — Live type-checked parameter tuning**: The target must apply
   host-supplied parameter updates at runtime without halting execution, blocking
   the active reader or reflashing firmware.
-- **FR-14 - Target build isolation from host dependencies**: The host-side
+- **FR-14 — Target build isolation from host dependencies**: The host-side
   tooling requires the `std` library, it must not 'leak' into the target builds.
-- **FR-15 - Built-in diagnostic suite**: Target firmware binaries built with
+- **FR-15 — Built-in diagnostic suite**: Target firmware binaries built with
   diagnostic features enabled shall expose a built-in self-diagnostic suite at
   reserved index `suite_id = 0` containing calibration and diagnostic cases
   (including a no-op tare case) to calibrate dispatch overhead, verify profiling
@@ -100,17 +99,17 @@ usage and scenarios described in [ConOps](ConOps.md).
 
 #### 2.2 Non-Functional Requirements
 
-- **NFR-1 - Bounded control-loop telemetry jitter**: The serialization and framing jitter introduced by streaming telemetry during active execution must remain bounded within the real-time loop deadline specified in §7.
-- **NFR-2 - Zero static RAM for immutable suite metadata**: Compiled suite,
+- **NFR-1 — Bounded control-loop telemetry jitter**: The serialization and framing jitter introduced by streaming telemetry during active execution must remain bounded within the real-time loop deadline specified in §7.
+- **NFR-2 — Zero static RAM for immutable suite metadata**: Compiled suite,
   case and constant metadata must reside in read-only non-volatile memory
   (`Flash`), consuming zero bytes of static RAM at idle.
 
 #### 2.3 Constraints
 
-- **C-1 - Bare-metal `#![no_std]` and no heap allocation**: Target firmware
+- **C-1 — Bare-metal `#![no_std]` and no heap allocation**: Target firmware
   crates must compile for ARM Cortex-M (`ARMv6-M`, `ARMv7-M`, `ARMv8-M`) and
   RISC-V (`RV32`, `RV64`) targets.
-- **C-2 - On-Chip Memory Ceiling**: Target microcontrollers provide fixed
+- **C-2 — On-Chip Memory Ceiling**: Target microcontrollers provide fixed
   on-chip memory budgets, bounding the target runtime (excluding user test
   payloads) within the core Flash, static RAM, and stack ceilings specified
   in §7.
@@ -138,7 +137,7 @@ flowchart LR
 
     HOST <-->|" Command / Telemetry frames "| COMMS
     COMMS <--> SRV
-    SEC -->|" suites() "| SRV
+    SEC -->|" get_suites() "| SRV
     SRV -->|" cycles, nanos, stack, IRQ "| PROF
     SRV -->|" get / set "| TB
 ```
@@ -151,12 +150,13 @@ classDiagram
     class Server~C, P~ {
 +context: Context~C, P~
 +suites: &[&SuiteDescriptor]
-+poll()
++run()
 }
 
 class Context~C, P~ {
 +comms: C
-+profiler: P
++cpu_utils: P
++board_info: BoardInfo
  }
 
 class HostComms {
@@ -202,7 +202,7 @@ hardware abstractions and registered test suites.
 
 #### 4.1. Workspace Structure & Cross-Compilation
 
-Serves: FR-5, C-1, C-2
+Serves: FR-5, FR-14, C-1, C-2
 
 To prevent compilation friction and maintain clean dependency hygiene,
 `control-rs` implements a dual-targeted Cargo workspace structure:
@@ -318,6 +318,7 @@ executive resolves incoming `suite_id` values through `resolve_suite`:
 
 ```rust
 pub static DIAGNOSTIC_SUITE: SuiteDescriptor = SuiteDescriptor {
+    constants: &[],
     name: "__ets_diagnostics",
     description: "Built-in target self-diagnostic and calibration suite",
     executables: &DIAGNOSTIC_EXECS,
@@ -351,17 +352,18 @@ impl<'a, C, P> Server<'a, C, P> {
 
 Executing `Command::RunExecutable { suite_id: 0, test_id: 0 }` runs `tare_noop`
 ($\delta_{\text{fn}} = 0$) through the standard dispatch and profiling bracket
-to measure baseline harness latency:
+to measure baseline harness latency in CPU clock cycles ($\delta_{c,\cdot}$) and
+nanoseconds ($\delta_{t,\cdot}$):
 
-$$\Delta c_{\text{tare}} = \delta_{\text{cyc}} + 2\,\delta_{\ \text{ns}} + \delta_{\text{dispatch}}$$
+$$\Delta c_{\text{tare}} = \delta_{c,\text{cyc}} + 2\,\delta_{c,\text{ns}} + \delta_{c,\text{dispatch}}$$
 
-$$\Delta t_{\text{ns,tare}} = \delta_{\ \text{ns}} + \delta_{\text{dispatch}}$$
+$$\Delta t_{\text{ns,tare}} = \delta_{t,\text{ns}} + \delta_{t,\text{dispatch}}$$
 
 Because `tare_noop` shares identical calling conventions, stack-painting,
 interrupt-masking and framing paths with user test cases, the host subtracts
 this baseline from measured metrics to isolate true net payload performance:
 $c_{\text{net}} = \Delta c_{\text{measured}} - \Delta c_{\text{tare}}$ and
-$t_{\text{net}} = \Delta t_{\text{measured}} - \Delta t_{\text{tare}}$.
+$t_{\text{net}} = \Delta t_{\text{measured}} - \Delta t_{\text{ns,tare}}$.
 
 ##### 4.6.4. Diagnostic Case Manifest
 
@@ -381,16 +383,40 @@ $t_{\text{net}} = \Delta t_{\text{measured}} - \Delta t_{\text{tare}}$.
 ##### 4.6.5. Diagnostic Probe Settings
 
 The `settings` probe suite exercises parameter deserialization and mutation
-across primitive variants using boundary conditions:
+across primitive variants ([test-suite-design.md](test-suite-design.md) §4.2)
+using boundary conditions:
 
 * `spin_iters`: `u32` (default: 10,000)
 * `stack_depth`: `u32` (default: 16)
 * `encode_records`: `u32` (default: 10)
-* 8 boundary probe settings (`probe_bool`, `probe_i8`, `probe_i16`, `probe_i32`,
-  `probe_i64`, `probe_u8`, `probe_u16`, `probe_u32`, `probe_u64`), where
-  `probe_u64`
+* 8 boundary probe settings (`probe_bool`, `probe_f32`, `probe_i8`, `probe_i32`,
+  `probe_u8`, `probe_u16`, `probe_u32`, `probe_u64`), where `probe_u64`
   uses edge values such as `0x8000_0000_0000_0001` to catch truncation on 32-bit
   targets (the F-T1 bug).
+
+#### 4.7. Error Handling
+
+Component-level error contracts are specified in the respective component
+design documents:
+- Transport and framing errors (`HostComms::Error`, `postcard::Error`):
+  [host-comm-design.md](host-comm-design.md) §4.7.
+- Executive dispatch bounds, setting mismatches, and panic buffer truncation
+  (`ServerResult<C::Error>`, `core::fmt::Error`):
+  [ets-executive-design.md](ets-executive-design.md) §4.8.
+- Setting mutation type errors (`SetResult`):
+  [test-suite-design.md](test-suite-design.md) §4.6.
+- Compile-time procedural macro diagnostics (`syn::Error`):
+  [macros-design.md](macros-design.md) §4.4.
+
+#### 4.8. Dependencies
+
+| Crate | Features | `no_std` | Justification |
+|:------|:---------|:---------|:--------------|
+| `serde` | `derive` (`default-features = false`) | Yes | Zero-allocation wire schema serialization ([host-comm-design.md](host-comm-design.md) §4.8). |
+| `postcard` | `default-features = false` | Yes | Varint packet payload encoding ([host-comm-design.md](host-comm-design.md) §4.8). |
+| `crc` | `default-features = false` | Yes | `CRC_16_IBM_SDLC` frame checksums ([host-comm-design.md](host-comm-design.md) §4.8). |
+| `cortex-m` | default (`#[cfg(target_arch = "arm")]`) | Yes | ARM Cortex-M DWT, `SysTick`, and interrupt masking ([cpu-profiler-design.md](cpu-profiler-design.md) §4.5). |
+| `riscv` | default (`#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]`) | Yes | RISC-V CSR reads and interrupt masking ([cpu-profiler-design.md](cpu-profiler-design.md) §4.5). |
 
 ---
 
@@ -444,7 +470,7 @@ across primitive variants using boundary conditions:
 | VC-4.1    | FR-4        | `link`    | `test-suite#FR-5`, `macros#FR-1`                                                                                                 | Component decentralized inclusion and suite macro requirements hold; FR-4 holds iff all conditions hold                                                                                                                                                 |
 | VC-4.2    | FR-4        | `libtest` | `control_rs_ets::util::tests::test_get_suites_fn`                                                                                | Suites enabled by the build configuration appear in the reconstructed suite slice without a central registration table                                                                                                                                  |
 | VC-5.1    | FR-5        | `link`    | `ets-executive#FR-1`, `host-comm#FR-1`                                                                                           | Component event loop and transport abstraction requirements hold; FR-5 holds iff all conditions hold                                                                                                                                                    |
-| VC-5.2    | FR-5        | `gate`    | `virtual-ets`                                                                                                                    | Discovery output differs from the same firmware on silicon by 0 B outside `TargetInfo`; every emulated metric carries the emulated flag                                                                                                                 |
+| VC-5.2    | FR-5        | `gate`    | `virtual-ets`                                                                                                                    | Discovery output differs from the same firmware on silicon by 0 B outside `TargetInfo`                                                                                                                                                                  |
 | VC-6.1    | FR-6        | `link`    | `ets-executive#FR-7`, `cpu-profiler#FR-8`                                                                                        | Component target lifecycle and profiler reset/exit hook requirements hold; FR-6 holds iff all conditions hold                                                                                                                                           |
 | VC-6.2    | FR-6        | `libtest` | `control_rs_ets::server::tests::test_server_exit`, `control_rs_ets::server::tests::test_server_ok_to_reset`                      | Reset and exit commands flush telemetry before the hook; emulator exit code is 0 iff every executed case passed                                                                                                                                         |
 | VC-6.3    | FR-6        | `gate`    | `ets-teensy4`                                                                                                                    | Reset latency and post-reset ready timing satisfy §7 Table A bounds, excluding USB enumeration                                                                                                                          |
@@ -459,7 +485,7 @@ across primitive variants using boundary conditions:
 | VC-9.2    | FR-9        | `libtest` | `control_rs_ets::profiler::tests::test_default_profiler_methods`                                                                 | Profiled execution wraps the measured test body inside the scoped interrupt-masking bracket                                                                                                                                                             |
 | VC-9.3    | FR-9        | `gate`    | `ets-teensy4`                                                                                                                    | Diagnostic `tare`, 1,000 runs after the first: offset δ ≤ 50 cycles, spread ≤ 4 cycles (Table A); `irq_masked` passes                                                                                                    |
 | VC-10.1   | FR-10       | `link`    | `ets-executive#FR-7`, `host-comm#FR-5`                                                                                           | Component hardware identification and environment telemetry requirements hold; FR-10 holds iff all conditions hold                                                                                                                                      |
-| VC-10.2   | FR-10       | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vector_target_info`                                                              | `TargetInfo` round-trips core clock f (Hz), counter width w (bits, 0 when absent), duration resolution r (ns) and maximum valid interval                                                                                |
+| VC-10.2   | FR-10       | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vector_target_info`                                                              | `TargetInfo` round-trips `protocol_version`, `board_id`, `core_clock_hz`, and `fpu_flags`                                                                                                                                                               |
 | VC-10.3   | FR-10       | `gate`    | `ets-teensy4`                                                                                                                    | Reported core clock equals configured clock (0 Hz error); diagnostic `fpu` passes whenever the FPU flag is set                                                                                                                                          |
 | VC-11.1   | FR-11       | `link`    | `host-comm#FR-2`, `host-comm#NFR-3`                                                                                              | Component framed packet exchange and stream resynchronization requirements hold; FR-11 holds iff all conditions hold                                                                                                                                    |
 | VC-11.2   | FR-11       | `libtest` | `control_rs_ets::comms::tests::test_frame_telemetry_round_trip_and_corruption`                                                   | CRC-16 detects errors up to HD ≥ 4 and bursts ≤ 16 bits over payload ≤ P; header corruption rejected by parser validation; ≤ 1 frame lost per corruption event (Table A)                                                |
@@ -600,17 +626,17 @@ future count field needs more than 16 bits to hold 65,536.
 
 **Table B: Machines**
 
-| Row | Formula | Teensy 4.x | UNO R4 Minima | XIAO nRF52840 | ESP32-C6 (HP core) |
-|:--|:--|--:|--:|--:|--:|
+| Row | Formula | Teensy 4.x [6] | UNO R4 Minima | XIAO nRF52840 | ESP32-C6 (HP core) |
+|:--:|:--|--:|--:|--:|--:|
 | Core | | Cortex-M7 | Cortex-M4 | Cortex-M4 | RV32IMAC |
 | $f$ | | 600 MHz | 48 MHz | 64 MHz | 160 MHz |
 | FPU | | SP, DP | SP | SP | None |
-| Counter, $w$ | | `CYCCNT`, 32 | `CYCCNT`, 32 | `CYCCNT`, 32 | `mpccr`, 32 |
+| Counter, $w$ | | `CYCCNT`, 32 [5] | `CYCCNT`, 32 [5] | `CYCCNT`, 32 [5] | `mpccr`, 32 |
 | Cycle resolution | $1/f$ | 1.67 ns | 20.8 ns | 15.6 ns | 6.25 ns |
 | Cycle range | $(2^w - 1)/f$ | 7.16 s | 89.5 s | 67.1 s | 26.8 s |
 | $\delta$ in time | $\delta/f$ | 83 ns | 1.04 µs | 0.78 µs | 0.31 µs |
-| Duration resolution, `SysTick` at $f$ | $1/f$ | 1.67 ns | 20.8 ns | 15.6 ns | Per time base |
-| Agreement floor, `SysTick` at $f$ | $100(1 + \delta)/f$ = 5,100 cycles | 8.5 µs | 106 µs | 79.7 µs | Per time base |
+| Duration resolution, `SysTick` at $f$ | $r = \max(1\ \text{ns}, 1/f)$ | 1.67 ns | 20.8 ns | 15.6 ns | Per time base |
+| Agreement floor, `SysTick` at $f$ | $100(r + \delta/f) = 5,100/f$ | 8.5 µs | 106 µs | 79.7 µs | Per time base |
 | Encode jitter budget | $10^{-5} f$ | 6,000 cycles | 480 cycles | 640 cycles | 1,600 cycles |
 | On-chip RAM; 8 KB share | | 1 MB; 0.8% | 32 kB; 25% | 256 kB; 3.1% | 512 KB; 1.6% |
 | On-chip Flash; 32 KB share | | External | 256 kB; 12.5% | 1 MB; 3.1% | External |
@@ -626,8 +652,8 @@ $r$ (the RP2040 example timer counts microseconds: $r = 1$ µs).
 | Link | $R$ (B/s) | 518-B frame | 256-record discovery | 82-B records/s | Basis |
 |:--|--:|--:|--:|--:|:--|
 | UART 115,200 8N1 | 11,520 | 45.0 ms | 11.5 s | 140 | 10 bits per byte |
-| USB FS bulk, 64-B packets | 1,216,000 | 0.43 ms | 0.109 s | 14,829 | USB 2.0 Table 5-9 |
-| USB HS bulk, 512-B packets | 53,248,000 | 9.7 µs | 2.5 ms | 649,365 | USB 2.0 Table 5-10 |
+| USB FS bulk, 64-B packets | 1,216,000 | 0.43 ms | 0.109 s | 14,829 | USB 2.0 Table 5-9 [7] |
+| USB HS bulk, 512-B packets | 53,248,000 | 9.7 µs | 2.5 ms | 649,365 | USB 2.0 Table 5-10 [7] |
 
 Bus ceilings; host stacks lower them. Measured rates replace them later. The
 82-B frame carries 16 `f32`.
@@ -647,12 +673,12 @@ Bus ceilings; host stacks lower them. Measured rates replace them later. The
 
 ### 9. Development Plan
 
-| Phase                                 | Delivers                                                                           | Requirements                                           | Effort | Status  |
-|:--------------------------------------|:-----------------------------------------------------------------------------------|:-------------------------------------------------------|:-------|:--------|
-| 1. Test Discovery & Suite Model       | Test suite data model (`test-suite`) and procedural macros (`macros`) in `ETS-1`   | FR-4, NFR-2, C-1                                       | 5 days | Shipped |
-| 2. CPU Profiling & Measurement        | Hardware performance profiling and stack watermarking (`cpu-profiler`) in `ETS-1`  | FR-7, FR-8, FR-9, C-1                                  | 3 days | Shipped |
-| 3. Host Communications & Framing      | Packet-framed transport and Postcard serialization (`host-comm`) in `ETS-1`        | FR-10, FR-11, FR-12, NFR-1, C-1                        | 3 days | Shipped |
-| 4. ETS Executive & Execution Platform | Persistent command loop, dispatch, lifecycle tracking (`ets-executive`) in `ETS-1` | FR-1, FR-2, FR-3, FR-5, FR-6, FR-12, FR-13, FR-15, C-2 | 4 days | Shipped |
+| Phase                                 | Delivers                                                                           | Requirements                                           | Effort | Status   |
+|:--------------------------------------|:-----------------------------------------------------------------------------------|:-------------------------------------------------------|:-------|:---------|
+| 1. Test Discovery & Suite Model       | Test suite data model (`test-suite`) and procedural macros (`macros`) in `ETS-1`   | FR-4, FR-14, NFR-2, C-1                                | 5 days | Complete |
+| 2. CPU Profiling & Measurement        | Hardware performance profiling and stack watermarking (`cpu-profiler`) in `ETS-1`  | FR-7, FR-8, FR-9, C-1                                  | 3 days | Complete |
+| 3. Host Communications & Framing      | Packet-framed transport and Postcard serialization (`host-comm`) in `ETS-1`        | FR-10, FR-11, FR-12, NFR-1, C-1                        | 3 days | Complete |
+| 4. ETS Executive & Execution Platform | Persistent command loop, dispatch, lifecycle tracking (`ets-executive`) in `ETS-1` | FR-1, FR-2, FR-3, FR-5, FR-6, FR-12, FR-13, FR-15, C-2 | 4 days | Complete |
 
 ---
 
@@ -663,7 +689,7 @@ Bus ceilings; host stacks lower them. Measured rates replace them later. The
 | 1.0      | August 29, 2026   | @MitchellDScott              | Embedded Test Server: linker-section discovery, CRC-16 `postcard` framing and the `control-rs-ets` crate.                                                                                                                                             |
 | 2.0      | November 8, 2026  | @MitchellDScott, Antigravity | Lead architecture coordinating ETS-1, ETS-2, and ETS-3; aligned high-level link conditions, phased development plan, and pure Platform data struct. Affects FR-7.                                                                                     |
 | 2.1      | November 15, 2026 | @MitchellDScott, Antigravity | Derive product requirements from ConOps scenarios and verify each through component links and integration tests. Affects C-1, C-2, C-3, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-12, FR-13, FR-14, FR-15, NFR-1, NFR-2. |
-| 3.0 | November 18, 2026 | Antigravity | Relocate numerical budgets to Server Limits tables in §7, align criteria, and update harness staleness validation. Affects FR-8, FR-9, NFR-1. |
+| 3.0 | November 19, 2026 | Antigravity | Align BoardInfo, tare equations, diagnostic probes, and table citations across component designs. Affects FR-8, FR-9, NFR-1. |
 
 ---
 
