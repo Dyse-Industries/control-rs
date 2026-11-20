@@ -112,21 +112,21 @@ record and its status.
 
 ## ets
 
-[Overview](ets/ets-overview.md)
+[ConOps](ets/ConOps.md)
 
-| Design                                                     | Status | Implementation                   |
-|:-----------------------------------------------------------|:-------|:---------------------------------|
+| Design                                                     | Status | Implementation                     |
+|:-----------------------------------------------------------|:-------|:-----------------------------------|
 | [Embedded Test Server](ets/embedded-test-server-design.md) | Draft  | `control-rs-ets/` (Lead Subsystem) |
-| [ETS Executive](ets/ets-executive-design.md)               | Draft  | `control-rs-ets/src/server.rs`   |
-| [`HostComms`](ets/host-comm-design.md)                     | Stale  | `control-rs-ets/src/comms.rs`    |
-| [`CPUProfiler`](ets/cpu-profiler-design.md)                | Stale  | `control-rs-ets/src/profiler.rs` |
-| [Exportable Test Suites](ets/test-suite-design.md)         | Stale  | `src/**/tests/` (`ets` feature)  |
+| [ETS Executive](ets/ets-executive-design.md)               | Draft  | `control-rs-ets/src/server.rs`     |
+| [`HostComms`](ets/host-comm-design.md)                     | Draft  | `control-rs-ets/src/comms.rs`      |
+| [`CPUProfiler`](ets/cpu-profiler-design.md)                | Draft  | `control-rs-ets/src/profiler.rs`   |
+| [Exportable Test Suites](ets/test-suite-design.md)         | Draft  | `control-rs-ets/`                  |
 
 ## macros
 
-| Design                                                                      | Status | Implementation       |
-|:----------------------------------------------------------------------------|:-------|:---------------------|
-| [Procedural Macros for Distributed Test Discovery](macros/macros-design.md) | Stale  | `control-rs-macros/` |
+| Design                                                                    | Status | Implementation       |
+|:--------------------------------------------------------------------------|:-------|:---------------------|
+| [Procedural Macros for Distributed Test Discovery](ets/macros-design.md) | Draft  | `control-rs-macros/` |
 
 ## ets-host
 
@@ -148,9 +148,3 @@ record and its status.
 | [Range-Valued On-Target Property Tests](vv/ets-prop-test-design.md)              | Stale  | Not planned; property tests are written manually |
 | [Requirement Traceability Infrastructure](vv/requirement-traceability-design.md) | Ready  | `control-rs-ci/src/trace.rs`                     |
 | [Tracer Link Graph](vv/tracer-link-graph-design.md)                              | Ready  | `control-rs-ci/src/trace/link.rs`                |
-
-## control-toolboxes
-
-| Design                                                                     | Status    | Implementation           |
-|:---------------------------------------------------------------------------|:----------|:-------------------------|
-| [Classical Control Toolbox](control-toolboxes/classical-control-design.md) | In review | `src/classical_control/` |

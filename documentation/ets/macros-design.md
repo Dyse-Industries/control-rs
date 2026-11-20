@@ -123,16 +123,18 @@ and positions:
    - Unannotated functions default to `::control_rs_ets::Profile::Full`.
    - Any other attribute argument emits a spanned `compile_error!`.
    The macro strips the `#[ets_profile(...)]` helper attribute before emitting the module items and wraps the
-   function pointer, profile arm, function name, and doc comments into an `ExecDescriptor`.
+   function pointer, profile arm, function name, and doc comments into an `ExecDescriptor`
+   ([test-suite-design.md](test-suite-design.md) §4.1).
 2. **Compile-Time Constant Inference**: The macro scans `const` items within the module.
    Constants of supported primitive types (`bool`, `u8`, `u16`, `u32`, `u64`, `i8`, `i32`, `f32`)
    are mapped into `ConstantDescriptor` entries with their name, doc comments, and compiled
-   `SettingValue` representation.
+   `SettingValue` representation ([test-suite-design.md](test-suite-design.md) §4.1).
 3. **Static Parameter Promotion**: The macro scans `static` items in the module
    (for example, `pub static KP: f32 = 1.2;` or `pub static TIMEOUT_MS: u32 = 500;`).
    Statics of supported primitive types (`bool`, `u8`, `u16`, `u32`, `u64`, `i8`, `i32`, `f32`)
    are rewritten into `::control_rs_ets::settings::TripleBuffer<T>` statics (`TripleBuffer::new(init)`)
-   and registered in the suite's `settings` slice via `::control_rs_ets::settings::Setting::new(name, description, &NAME)`.
+   and registered in the suite's `settings` slice via `::control_rs_ets::settings::Setting::new(name, description, &NAME)`
+   ([test-suite-design.md](test-suite-design.md) §4.2).
    Non-primitive statics pass through unchanged.
 4. **Ignored Helper Functions**: Functions prefixed with a leading underscore `_` or defining
    parameters are excluded from test case generation and treated as internal helper routines.
@@ -183,12 +185,29 @@ chooses a section name or element type of its own.
 
 Serves: FR-5, FR-7, NFR-3, C-1, C-2
 
-To eliminate target startup and trap boilerplate on bare-metal builds (`#[cfg(target_os = "none")]`), `control-rs-macros` provides four procedural macros:
+To eliminate target startup and trap boilerplate on bare-metal builds (`#[cfg(target_os = "none")]`), `control-rs-macros` provides four procedural macros interfacing with [ets-executive-design.md](ets-executive-design.md) §4.1 and §4.5:
 
 1. **`#[ets_setup]`**: An attribute procedural macro applied to a hardware initialization function returning `control_rs_ets::server::Context<C, P>` (for example, `fn setup() -> Context<MyComms, CortexMProfiler>`). The macro extracts the transport type `C` and profiler type `P` from the return type, emits `static ETS_SERVER: core::sync::atomic::AtomicPtr<Server<'static, C, P>> = AtomicPtr::new(core::ptr::null_mut());`, and invokes `ets_entrypoint!(setup_fn)`, `ets_panic!()`, and `ets_exception!()`. If the annotated function does not return `Context<C, P>`, the macro emits a spanned `compile_error!`.
-2. **`ets_entrypoint!(setup_fn)`**: A function-like procedural macro generating the bare-metal `main() -> !` entrypoint (`#[cortex_m_rt::entry]` on ARM, `#[riscv_rt::entry]` on RISC-V). At startup, `main` declares the linker section boundary symbols `__ets_test_suites_start` and `__ets_test_suites_end`, reconstructs the suite slice via `control_rs_ets::util::get_suites`, calls `setup_fn()`, instantiates `Server::new(ctx, suites)`, stores `&mut server` into `ETS_SERVER` with `Ordering::Release`, executes `server.run()`, and terminates via `server.exit()`.
+2. **`ets_entrypoint!(setup_fn)`**: A function-like procedural macro generating the bare-metal `main() -> !` entrypoint (`#[cortex_m_rt::entry]` on ARM, `#[riscv_rt::entry]` on RISC-V). At startup, `main` declares the linker section boundary symbols `__ets_test_suites_start` and `__ets_test_suites_end`, reconstructs the suite slice via `control_rs_ets::util::get_suites` ([test-suite-design.md](test-suite-design.md) §4.3), calls `setup_fn()`, instantiates `Server::new(ctx, suites)`, stores `&mut server` into `ETS_SERVER` with `Ordering::Release`, executes `server.run()`, and terminates via `server.exit()`.
 3. **`ets_panic!()`**: A function-like procedural macro generating the bare-metal `#[panic_handler] fn panic(info: &core::panic::PanicInfo) -> !`. It formats the panic message into a 128-byte stack buffer using `control_rs_ets::util::FailureBufWriter`, loads the `ETS_SERVER` pointer with `Ordering::Acquire`, and delegates to `control_rs_ets::util::handle_failure` to transmit the failure frame and reset or halt the target.
-4. **`ets_exception!()`**: A function-like procedural macro generating bare-metal hardware fault handlers: `#[cortex_m_rt::exception] unsafe fn HardFault(ef: &cortex_m_rt::ExceptionFrame) -> !` on ARM (formatting `pc` and `lr` into a 64-byte stack buffer) and `#[unsafe(no_mangle)] unsafe fn ExceptionHandler(trap_frame: &riscv_rt::TrapFrame) -> !` on RISC-V (reading `mcause` and `mepc` CSRs into a 64-byte stack buffer). Both handlers load `ETS_SERVER` with `Ordering::Acquire` and delegate to `control_rs_ets::util::handle_exception`.
+4. **`ets_exception!()`**: A function-like procedural macro generating bare-metal hardware fault handlers: `#[cortex_m_rt::exception] unsafe fn HardFault(ef: &cortex_m_rt::ExceptionFrame) -> !` on ARM (formatting `pc` and `lr` into a 128-byte stack buffer) and `#[unsafe(no_mangle)] unsafe fn ExceptionHandler(trap_frame: &mut riscv_rt::TrapFrame) -> !` on RISC-V (reading `mcause` and `mepc` CSRs into a 128-byte stack buffer). Both handlers load `ETS_SERVER` with `Ordering::Acquire` and delegate to `control_rs_ets::util::handle_exception`.
+
+#### 4.4. Error Handling
+
+- Macro expansion errors return spanned `syn::Error::to_compile_error()` token
+  streams without panicking during compilation:
+  - Non-inline module declarations on `#[ets_suite]` (`mod foo;`).
+  - Unrecognized arguments passed to `#[ets_profile(...)]` (outside `unmasked` or `off`).
+  - `#[ets_setup]` applied to a function whose return type is not `Context<C, P>`.
+  - Non-identifier token streams passed to `ets_entrypoint!`.
+
+#### 4.5. Dependencies
+
+| Crate | Features | `no_std` | Justification |
+|:------|:---------|:---------|:--------------|
+| `proc-macro2` | default | N/A (host proc-macro) | Token stream manipulation across unit tests and compiler plugin boundaries. |
+| `quote` | default | N/A (host proc-macro) | Quasi-quoting AST templates for descriptors and target entrypoints. |
+| `syn` | `full`, `parsing`, `printing` | N/A (host proc-macro) | Parsing Rust module items (`ItemMod`, `ItemFn`, `ItemStatic`, `ItemConst`) and type paths. |
 
 ---
 
@@ -213,22 +232,22 @@ To eliminate target startup and trap boilerplate on bare-metal builds (`#[cfg(ta
 
 | Condition | Requirement | Method    | Target                                                                                                                | Criterion                                                                                                         |
 |:----------|:------------|:----------|:----------------------------------------------------------------------------------------------------------------------|:------------------------------------------------------------------------------------------------------------------|
-| VC-1.1    | FR-1        | `libtest` | `control_rs_macros::tests::generate_suite_descriptors_emits_four_items`, `control_rs_macros::tests::ets_suite_impl_expands_inline_module_and_rejects_external` | `#[ets_suite]` generates valid `SuiteDescriptor` and places pointer in `.ets_test_suites` section                  |
-| VC-2.1    | FR-2        | `libtest` | `control_rs_macros::tests::process_test_fn_skips_helpers_and_keeps_docs`, `control_rs_macros::tests::extract_doc_string_strips_and_truncates` | Zero-argument functions in the module are identified as test cases and populate `ExecDescriptor` fields with doc comments and default `Profile::Full` |
+| VC-1.1    | FR-1        | `libtest` | `control_rs_macros::tests::generate_suite_descriptors_emits_four_items`, `control_rs_macros::tests::ets_suite_impl_expands_inline_module_and_rejects_external` | `#[ets_suite]` generates valid `SuiteDescriptor` and places pointer in `.ets_test_suites` section; FR-1 holds iff this condition holds |
+| VC-2.1    | FR-2        | `libtest` | `control_rs_macros::tests::process_test_fn_skips_helpers_and_keeps_docs`, `control_rs_macros::tests::extract_doc_string_strips_and_truncates` | Zero-argument functions in the module are identified as test cases and populate `ExecDescriptor` fields with doc comments and default `Profile::Full`; FR-2 holds iff both conditions hold |
 | VC-2.2    | FR-2        | `libtest` | `control_rs_macros::tests::process_test_fn_profile_attributes`                                                         | `#[ets_profile(unmasked)]` and `#[ets_profile(off)]` map to expected `Profile` variants, and helper attributes are stripped from emitted functions |
-| VC-3.1    | FR-3        | `libtest` | `control_rs_macros::tests::process_const_descriptor_matches_supported_types`                                          | Module `const` items of supported primitive types are converted to `ConstantDescriptor` entries in the constants slice |
-| VC-4.1    | FR-4        | `libtest` | `control_rs_macros::tests::process_static_setting_rewrites_supported_types`                                           | Module `static` items of supported primitive types are rewritten into `TripleBuffer` statics and registered as `Setting` entries |
+| VC-3.1    | FR-3        | `libtest` | `control_rs_macros::tests::process_const_descriptor_matches_supported_types`                                          | Module `const` items of supported primitive types are converted to `ConstantDescriptor` entries in the constants slice; FR-3 holds iff this condition holds |
+| VC-4.1    | FR-4        | `libtest` | `control_rs_macros::tests::process_static_setting_rewrites_supported_types`                                           | Module `static` items of supported primitive types are rewritten into `TripleBuffer` statics and registered as `Setting` entries; FR-4 holds iff both conditions hold |
 | VC-4.2    | FR-4        | `libtest` | `control_rs_macros::tests::qualified_self_types_are_not_settings`, `control_rs_macros::tests::atomic_wrapper_names_cover_supported_types` | Non-setting types pass through unchanged without false setting registration |
-| VC-5.1    | FR-5        | `libtest` | `control_rs_macros::tests::ets_setup_and_helper_macros_expand`, `control_rs_macros::tests::extract_context_generics_parses_context_path` | `#[ets_setup]`, `ets_entrypoint!`, `ets_panic!`, and `ets_exception!` extract `Context<C, P>` generics and emit bare-metal entrypoint, panic, and exception handlers |
-| VC-6.1    | FR-6        | `libtest` | `control_rs_macros::tests::process_test_fn_skips_parameterized_helpers`                                                | Functions prefixed with an underscore or taking parameters are excluded from test case registration                |
-| VC-7.1    | FR-7        | `libtest` | `control_rs_macros::tests::ets_suite_impl_expands_inline_module_and_rejects_external`, `control_rs_macros::tests::ets_setup_and_helper_macros_expand` | Invalid syntax, non-inline module declarations, invalid `#[ets_setup]` signatures, and unrecognized `#[ets_profile]` arguments produce `compile_error!` tokens pointing to the offending code |
-| VC-8.1    | FR-8        | `libtest` | `control_rs_macros::tests::duplicate_const_names_in_separate_suites_compile`                                         | Separate `#[ets_suite]` modules with identical constant identifiers compile with distinct descriptors and no symbol collision |
-| VC-8.2    | FR-9        | `libtest` | `control_rs_macros::tests::suite_inference_ignores_outer_scope_items`                                                  | Generated descriptors contain only supported items declared directly within the annotated module             |
-| VC-9.1    | NFR-1       | `libtest` | `control_rs_macros::tests::test_zero_static_ram_descriptors`                                                           | Generated descriptors reside entirely in read-only Flash, consuming zero bytes of static RAM at idle             |
-| VC-10.1   | NFR-2       | `gate`    | `build`                                                                                                               | Emitted descriptors survive `--gc-sections` under release profile linking                                         |
-| VC-11.1   | NFR-3       | `gate`    | `clippy`                                                                                                              | Generated macro code eliminates `static mut` usage across all emitted structures in favor of `TripleBuffer<T>` and `AtomicPtr` |
-| VC-12.1   | C-1         | `gate`    | `clippy`                                                                                                              | Generated code compiles cleanly in `#![no_std]` bare-metal targets without heap allocation                        |
-| VC-13.1   | C-2         | `gate`    | `build`                                                                                                               | Generated code compiles across all supported target architectures                                                 |
+| VC-5.1    | FR-5        | `libtest` | `control_rs_macros::tests::ets_setup_and_helper_macros_expand`, `control_rs_macros::tests::extract_context_generics_parses_context_path` | `#[ets_setup]`, `ets_entrypoint!`, `ets_panic!`, and `ets_exception!` extract `Context<C, P>` generics and emit bare-metal entrypoint, panic, and exception handlers; FR-5 holds iff this condition holds |
+| VC-6.1    | FR-6        | `libtest` | `control_rs_macros::tests::process_test_fn_skips_parameterized_helpers`                                                | Functions prefixed with an underscore or taking parameters are excluded from test case registration; FR-6 holds iff this condition holds |
+| VC-7.1    | FR-7        | `libtest` | `control_rs_macros::tests::ets_suite_impl_expands_inline_module_and_rejects_external`, `control_rs_macros::tests::ets_setup_and_helper_macros_expand` | Invalid syntax, non-inline module declarations, invalid `#[ets_setup]` signatures, and unrecognized `#[ets_profile]` arguments produce `compile_error!` tokens pointing to the offending code; FR-7 holds iff this condition holds |
+| VC-8.1    | FR-8        | `libtest` | `control_rs_macros::tests::duplicate_const_names_in_separate_suites_compile`                                         | Separate `#[ets_suite]` modules with identical constant identifiers compile with distinct descriptors and no symbol collision; FR-8 holds iff this condition holds |
+| VC-8.2    | FR-9        | `libtest` | `control_rs_macros::tests::suite_inference_ignores_outer_scope_items`                                                  | Generated descriptors contain only supported items declared directly within the annotated module; FR-9 holds iff this condition holds |
+| VC-9.1    | NFR-1       | `libtest` | `control_rs_macros::tests::test_zero_static_ram_descriptors`                                                           | Generated descriptors reside entirely in read-only Flash, consuming zero bytes of static RAM at idle; NFR-1 holds iff this condition holds |
+| VC-10.1   | NFR-2       | `gate`    | `build`                                                                                                               | Emitted descriptors survive `--gc-sections` under release profile linking; NFR-2 holds iff this condition holds |
+| VC-11.1   | NFR-3       | `gate`    | `clippy`                                                                                                              | Generated macro code eliminates `static mut` usage across all emitted structures in favor of `TripleBuffer<T>` and `AtomicPtr`; NFR-3 holds iff this condition holds |
+| VC-12.1   | C-1         | `gate`    | `clippy`                                                                                                              | Generated code compiles cleanly in `#![no_std]` bare-metal targets without heap allocation; C-1 holds iff this condition holds |
+| VC-13.1   | C-2         | `gate`    | `build`                                                                                                               | Generated code compiles across all supported target architectures; C-2 holds iff this condition holds |
 
 #### 6.2 Acceptance
 
@@ -270,9 +289,9 @@ To eliminate target startup and trap boilerplate on bare-metal builds (`#[cfg(ta
 
 | Phase | Delivers | Requirements | Effort | Status |
 |:---|:---|:---|:---|:---|
-| 1. Parser Core | `syn` parser implementation for `#[ets_suite]` | FR-1 | 2 days | Shipped |
-| 2. Code Generation | AST templates for `SuiteDescriptor` and `ExecDescriptor` | FR-1, FR-2, FR-6, FR-8, FR-9, NFR-1, NFR-3, C-1 | 2 days | Shipped |
-| 3. Section Emission | `#[used]` pointer static conforming to the suites section ABI | FR-1, NFR-2, C-2 | 1 day | Shipped |
+| 1. Parser Core | `syn` parser implementation for `#[ets_suite]` | FR-1 | 2 days | Complete |
+| 2. Code Generation | AST templates for `SuiteDescriptor` and `ExecDescriptor` | FR-1, FR-2, FR-6, FR-8, FR-9, NFR-1, NFR-3, C-1 | 2 days | Complete |
+| 3. Section Emission | `#[used]` pointer static conforming to the suites section ABI | FR-1, NFR-2, C-2 | 1 day | Complete |
 | 4. Static Settings, Entrypoint Macros & Diagnostics | Static parameter promotion via `TripleBuffer<T>`, compile-time constants, and target entrypoints | FR-3, FR-4, FR-5, FR-7 | 2 days | Planned |
 
 ---
@@ -283,7 +302,7 @@ To eliminate target startup and trap boilerplate on bare-metal builds (`#[cfg(ta
 |:---------|:-------------------|:----------------|:-----------------------------------------------------------------------------------------|
 | 1.0      | August 29, 2026    | @MitchellDScott | Test registration and discovery macros; linker-section codegen and span diagnostics.     |
 | 2.0 | November 8, 2026 | @MitchellDScott, Claude Opus 5.5, Antigravity | Requirement traceability matrix, #[ets_suite] static setting promotion, ExecDescriptor codegen, #[ets_setup]/ets_entrypoint!/ets_panic!/ets_exception! target macros, and spanned diagnostics. Affects C-2, FR-2, FR-3, FR-4, FR-5, FR-7, FR-8. |
-| 3.0 | November 17, 2026 | Antigravity | Add ets_profile attribute parsing and Profile arm emission to ets_suite macro. Affects FR-3, FR-7, FR-8, FR-9, NFR-1. |
+| 3.0 | November 19, 2026 | Antigravity | Link descriptor schemas to test-suite, align fault buffer sizes, and add error and dependency sections. Affects FR-3, FR-7, FR-8, FR-9, NFR-1. |
 
 ---
 
