@@ -34,46 +34,46 @@ entrypoint, wire the server context, and register panic and hardware fault handl
 
 #### 2.1 Functional Requirements
 
-- **FR-1 — Distributed Module Annotation (#[ets_suite])**: Developers declare a suite by
+- **FR-1 - Distributed Module Annotation (#[ets_suite])**: Developers declare a suite by
   tagging a module with `#[ets_suite]`, generating a `SuiteDescriptor` and registering it in `.ets_test_suites`.
-- **FR-2 — Inferred Test Case Identification**: The macro automatically identifies zero-argument
+- **FR-2 - Inferred Test Case Identification**: The macro automatically identifies zero-argument
   functions within the module, parses optional `#[ets_profile(...)]` attributes (`unmasked`,
   `off`, defaulting to `Full`), and generates `ExecDescriptor` entries capturing name,
   doc-comment metadata, callable entry point, and profile arm.
-- **FR-3 — Inferred Compile-Time Constant Identification**: The macro automatically identifies
+- **FR-3 - Inferred Compile-Time Constant Identification**: The macro automatically identifies
   module `const` items of supported primitive types (`bool`, `u8`, `u16`, `u32`, `u64`, `i8`, `i32`, `f32`)
   and generates `ConstantDescriptor` entries with doc-comment metadata and compiled `SettingValue` values,
   registered in the suite's `constants` slice.
-- **FR-4 — Static Parameter Promotion**: The macro identifies module `static` items of supported
+- **FR-4 - Static Parameter Promotion**: The macro identifies module `static` items of supported
   primitive types (`bool`, `u8`, `u16`, `u32`, `u64`, `i8`, `i32`, `f32`), rewriting them into
   `TripleBuffer<T>` statics registered in the suite's `settings` slice via `Setting::new` descriptors
   while passing non-primitive statics through unchanged.
-- **FR-5 — Target Entrypoint and Fault Handler Generation (`#[ets_setup]`, `ets_entrypoint!`, `ets_panic!`, `ets_exception!`)**: The macro crate must provide `#[ets_setup]` and its companion macros (`ets_entrypoint!`, `ets_panic!`, `ets_exception!`) to generate the bare-metal `main` entrypoint, bind the `ETS_SERVER` atomic pointer, and register panic and hardware exception handlers that route diagnostics through `control-rs-ets::util`.
-- **FR-6 — Ignored Module Functions**: The macro excludes functions with a leading underscore
+- **FR-5 - Target Entrypoint and Fault Handler Generation (`#[ets_setup]`, `ets_entrypoint!`, `ets_panic!`, `ets_exception!`)**: The macro crate must provide `#[ets_setup]` and its companion macros (`ets_entrypoint!`, `ets_panic!`, `ets_exception!`) to generate the bare-metal `main` entrypoint, bind the `ETS_SERVER` atomic pointer, and register panic and hardware exception handlers that route diagnostics through `control-rs-ets::util`.
+- **FR-6 - Ignored Module Functions**: The macro excludes functions with a leading underscore
   or parameters from test case generation, allowing internal helper functions within the module.
-- **FR-7 — Compile Error Reporting**: Invalid syntax, non-inline modules, invalid `#[ets_setup]` signatures, and unrecognized `#[ets_profile(...)]` arguments produce
+- **FR-7 - Compile Error Reporting**: Invalid syntax, non-inline modules, invalid `#[ets_setup]` signatures, and unrecognized `#[ets_profile(...)]` arguments produce
   spanned compiler errors pointing to the offending code without macro panics.
-- **FR-8 — Collision-free suite expansion**: Separate `#[ets_suite]` modules may declare constants
+- **FR-8 - Collision-free suite expansion**: Separate `#[ets_suite]` modules may declare constants
   with identical identifiers. Generated symbols and descriptors must remain distinct and compile without collisions.
-- **FR-9 — Direct-item inference boundary**: `#[ets_suite]` must generate descriptors only for
+- **FR-9 - Direct-item inference boundary**: `#[ets_suite]` must generate descriptors only for
   supported items declared directly within the annotated module. Imported items and items from
   enclosing or nested scopes must not be inferred.
 
 #### 2.2 Non-Functional Requirements
 
-- **NFR-1 — Zero Static RAM at Idle**: Emitted test descriptors, constant descriptors, and registration
+- **NFR-1 - Zero Static RAM at Idle**: Emitted test descriptors, constant descriptors, and registration
   tables reside entirely in read-only Flash/ROM (`.ets_test_suites`), consuming
   0 bytes of static RAM at idle.
-- **NFR-2 — Linker Retention Safety**: Generated descriptors survive aggressive
+- **NFR-2 - Linker Retention Safety**: Generated descriptors survive aggressive
   linker garbage collection (`--gc-sections`) via `KEEP` directives and link section attributes.
-- **NFR-3 — Rust 2024/2027 Compliance**: Generated structures eliminate
+- **NFR-3 - Rust 2024/2027 Compliance**: Generated structures eliminate
   `static mut` usage in favor of type-safe `TripleBuffer<T>` interior mutability and `AtomicPtr`.
 
 #### 2.3 Constraints
 
-- **C-1 — Strict `#![no_std]` and Zero Runtime Allocation**: Code emitted by the
+- **C-1 - Strict `#![no_std]` and Zero Runtime Allocation**: Code emitted by the
   macros compiles on bare-metal targets without standard library or dynamic heap allocator support.
-- **C-2 — Target Architecture Independence**: `#[ets_suite]` emits target-agnostic Rust code, while `ets_entrypoint!` and `ets_exception!` emit conditional bare-metal entry and trap bindings for ARM Cortex-M and RISC-V.
+- **C-2 - Target Architecture Independence**: `#[ets_suite]` emits target-agnostic Rust code, while `ets_entrypoint!` and `ets_exception!` emit conditional bare-metal entry and trap bindings for ARM Cortex-M and RISC-V.
 
 ---
 
@@ -302,7 +302,7 @@ To eliminate target startup and trap boilerplate on bare-metal builds (`#[cfg(ta
 |:---------|:-------------------|:----------------|:-----------------------------------------------------------------------------------------|
 | 1.0      | August 29, 2026    | @MitchellDScott | Test registration and discovery macros; linker-section codegen and span diagnostics.     |
 | 2.0 | November 8, 2026 | @MitchellDScott, Claude Opus 5.5, Antigravity | Requirement traceability matrix, #[ets_suite] static setting promotion, ExecDescriptor codegen, #[ets_setup]/ets_entrypoint!/ets_panic!/ets_exception! target macros, and spanned diagnostics. Affects C-2, FR-2, FR-3, FR-4, FR-5, FR-7, FR-8. |
-| 3.0 | November 19, 2026 | Antigravity | Link descriptor schemas to test-suite, align fault buffer sizes, and add error and dependency sections. Affects FR-3, FR-7, FR-8, FR-9, NFR-1. |
+| 3.0 | November 20, 2026 | Antigravity | Link descriptor schemas to test-suite, align fault buffer sizes, and add error and dependency sections. Affects FR-3, FR-7, FR-8, FR-9, NFR-1. |
 
 ---
 

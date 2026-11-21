@@ -29,51 +29,51 @@ run, measured and reported is specified in the lead ETS design
 
 #### 2.1 Functional Requirements
 
-- **FR-1 — Self-describing suite grouping**: Related test cases, fixed
+- **FR-1 - Self-describing suite grouping**: Related test cases, fixed
   parameters and adjustable parameters must be grouped under a named,
   documented unit that can be inspected at runtime. Without suite-level
   grouping and metadata, an external runner cannot discover which tests and
   parameters belong together or what the suite verifies without parsing source
   files or debug symbols.
-- **FR-2 — Individually addressable test cases**: Each test or benchmark case
+- **FR-2 - Individually addressable test cases**: Each test or benchmark case
   must expose its name, documentation, callable entry point, and execution
   profiling
   policy (`Profile::Full`, `Profile::Unmasked`, `Profile::Off`) for on-demand
   execution. Without per-case metadata paired with an entry point and profiling
   arm,
   a runner cannot discover, invoke, or measure a single case in isolation.
-- **FR-3 — Inspectable compile-time constants**: Fixed suite parameters must
+- **FR-3 - Inspectable compile-time constants**: Fixed suite parameters must
   expose their name, documentation, type and value for runtime inspection
   while remaining ordinary compile-time constants in Rust code. Requiring a
   runtime wrapper around constants would prevent their use in `const` contexts,
   array bounds and compile-time evaluation.
-- **FR-4 — Runtime-tunable parameters**: Adjustable suite parameters must be
+- **FR-4 - Runtime-tunable parameters**: Adjustable suite parameters must be
   readable by executing test code as their native static type and updatable at
   runtime only with values of the matching type. Parameter updates must not
   block the reader or produce torn reads during concurrent access, and type
   mismatches must be rejected without modifying the stored value.
-- **FR-5 — No central suite registration**: Suites enabled by the build
+- **FR-5 - No central suite registration**: Suites enabled by the build
   configuration must appear in the firmware's available suite set without
   maintaining a central registration list in the binary root. Requiring a
   central table couples the application entry point to every test module and
   risks omitting suites enabled through conditional compilation or Cargo
   features.
-- **FR-6 — Suite-scoped constant naming**: Distinct suites may expose constants
+- **FR-6 - Suite-scoped constant naming**: Distinct suites may expose constants
   with identical names. Each constant must resolve independently by suite
   identity and constant name without collision.
-- **FR-7 — Explicit suite membership**: A suite descriptor must include only
+- **FR-7 - Explicit suite membership**: A suite descriptor must include only
   constants and settings declared directly within that suite. Test cases may
   use imported or crate-global state, but such state must not be discovered or
   reported as suite-owned metadata.
 
 #### 2.2 Non-Functional Requirements
 
-- **NFR-1 — Zero static RAM for immutable metadata**: Suite metadata, test case
+- **NFR-1 - Zero static RAM for immutable metadata**: Suite metadata, test case
   metadata and compile-time constant metadata must consume zero bytes of static
   RAM, residing entirely in read-only non-volatile memory. Allocating static RAM
   for test descriptions and constant manifests would exhaust bare-metal memory
   budgets as the suite library grows.
-- **NFR-2 — Retention under dead-code elimination**: Compiled test suites must
+- **NFR-2 - Retention under dead-code elimination**: Compiled test suites must
   remain in the linked firmware image when dead-code elimination is enabled,
   even when no symbol in the firmware entry point references them directly.
   Standard embedded link passes strip unreferenced symbols, which would silently
@@ -81,12 +81,12 @@ run, measured and reported is specified in the lead ETS design
 
 #### 2.3 Constraints
 
-- **C-1 — `#![no_std]` and zero heap allocation**: The module must compile under
+- **C-1 - `#![no_std]` and zero heap allocation**: The module must compile under
   `#![no_std]` without `alloc` or dynamic heap allocation (conforms to
   [embedded-test-server-design.md](embedded-test-server-design.md) C-1).
-- **C-2 — No `static mut`**: Shared mutable parameter state must use safe
+- **C-2 - No `static mut`**: Shared mutable parameter state must use safe
   interior mutability and must not use `static mut`.
-- **C-3 — Target architecture portability**: The module must compile across ARM
+- **C-3 - Target architecture portability**: The module must compile across ARM
   Cortex-M (`ARMv6-M`, `ARMv7-M`, `ARMv8-M`) and RISC-V (`RV32`, `RV64`) targets
   (conforms to [embedded-test-server-design.md](embedded-test-server-design.md)
   C-1).
@@ -564,7 +564,7 @@ static SUITE_PTR: &SuiteDescriptor = &SUITE;
 | 1.0      | August 29, 2026   | @MitchellDScott                               | Initial exportable test suite design with linker-section discovery.                                                                                                                                                                 |
 | 2.0      | November 14, 2026 | @MitchellDScott, Antigravity, Claude Opus 5.5 | Replace suite and setting requirements with suite descriptors, read-only constants, triple-buffer dynamic settings, and distributed discovery. Affects C-1, C-2, C-3, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, NFR-1, NFR-2. |
 | 3.0      | November 14, 2026 | @MitchellDScott, Antigravity                  | State suite, case, constant, setting, and discovery requirements as testable needs rather than architectural features. Affects C-1, C-2, C-3, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, NFR-1, NFR-2.                               |
-| 4.0 | November 19, 2026 | Antigravity | Own discovery record schemas in test-suite, add VC-3.1, and cite layout references. Affects FR-6, FR-7. |
+| 4.0 | November 20, 2026 | Antigravity | Own discovery record schemas in test-suite, add VC-3.1, and cite layout references. Affects FR-6, FR-7. |
 
 ---
 

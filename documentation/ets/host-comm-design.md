@@ -25,56 +25,55 @@ is handled by host dashboards or CLI frontends.
 
 #### 2.1 Functional Requirements
 
-- **FR-1 — Target Transport Abstraction**: The target firmware must expose a
+- **FR-1 - Target Transport Abstraction**: The target firmware must expose a
   hardware-agnostic trait (`HostComms`) to poll commands, transmit telemetry,
   and flush data without coupling test execution logic to physical peripheral
   hardware.
-- **FR-2 — Bidirectional Framed Packet Exchange**: The system must support
+- **FR-2 - Bidirectional Framed Packet Exchange**: The system must support
   host-to-target command packets and target-to-host telemetry packets over a
   shared byte stream using compact binary framing (`0xAA 0x55` sync header,
   2-byte big-endian length, `postcard` payload and 2-byte CRC-16 checksum).
-- **FR-4 — Explicit Wire-Contract Revision**: The protocol carries an explicit
+- **FR-4 - Explicit Wire-Contract Revision**: The protocol carries an explicit
   `PROTOCOL_VERSION` revision identifier in target telemetry that a host checks
   before acting on any payload, preventing misinterpretation of schema changes.
-- **FR-5 — Target Hardware and Environment Telemetry**: The target must transmit
-  hardware identity and environment metadata—including board identifier, core
-  clock frequency and FPU capability flags—enabling the host to interpret
+- **FR-5 - Target Hardware and Environment Telemetry**: The target must transmit
+  hardware identity and environment metadata - including board identifier, core
+  clock frequency and FPU capability flags - enabling the host to interpret
   timing and platform capabilities without local out-of-band assumptions.
-- **FR-6 — Catastrophic Failure and Panic Capture**: The target wire schema must
+- **FR-6 - Catastrophic Failure and Panic Capture**: The target wire schema must
   represent panics and hardware exceptions (`PanicReport` with source file, line
   number, and diagnostic message) for transmission as prioritized telemetry
   before halting or rebooting.
-- **FR-7 — Multiplexed Firmware Log Stream**: A `HostComms` implementation may
+- **FR-7 - Multiplexed Firmware Log Stream**: A `HostComms` implementation may
   carry the firmware's own log output on the same physical communication link,
   and the host separates that text from telemetry frames. ETS defines no log
   API.
-- **FR-9 — Wire Contract Golden Vectors**: The wire protocol defines stable,
+- **FR-9 - Wire Contract Golden Vectors**: The wire protocol defines stable,
   append-only `postcard` schemas for `Command` and `Telemetry`, verified against
   checked-in golden byte vectors.
 
 #### 2.2 Non-Functional Requirements
 
-- **NFR-1 — Low Latency & Determinism**: Telemetry serialization and framing
-  execute deterministically in bounded single-pass operations
-  without unbounded loops, introducing $\le 10\ \mu\text{s}$ jitter into the
-  nominal 1 kHz control loop deadline.
-- **NFR-2 — Bounded Stack & Predictable Footprint**: Serialization and framing
+- **NFR-1 - Low Latency & Determinism**: Telemetry serialization and framing
+  execute deterministically in bounded single-pass operations without unbounded
+  loops.
+- **NFR-2 - Bounded Stack & Predictable Footprint**: Serialization and framing
   paths operate within bounded, pre-allocated stack envelopes without recursion
   or dynamic heap allocation.
-- **NFR-3 — Stream Resynchronization & Framing Integrity**: Corrupted or
+- **NFR-3 - Stream Resynchronization & Framing Integrity**: Corrupted or
   truncated bytes before or between sync headers are discarded cleanly, and
   `FrameReader` resynchronizes automatically on the next valid sync header.
 
 #### 2.3 Constraints
 
-- **C-1 — Strict `#![no_std]` and Zero Heap Allocation**: The target firmware
+- **C-1 - Strict `#![no_std]` and Zero Heap Allocation**: The target firmware
   library must compile under `#![no_std]` with strictly zero dynamic heap
   allocation.
-- **C-2 — Frame Size Envelope**: Maximum payload length is bounded at
+- **C-2 - Frame Size Envelope**: Maximum payload length is bounded at
   `MAX_PAYLOAD_SIZE = 512` bytes (`MAX_FRAME_SIZE = 518` bytes) to prevent
   buffer
   overruns on memory-constrained microcontrollers.
-- **C-3 — Physical Interface Scope**: Target transport implementations are
+- **C-3 - Physical Interface Scope**: Target transport implementations are
   restricted to standard embedded peripherals (UART, USB CDC, Ethernet MAC/PHY)
   or hardware debug probes (SWD/JTAG).
 
@@ -236,7 +235,6 @@ pub struct MetricReport {
     pub stack_peak: u32,
     pub suite_id: u16,
     pub test_id: u16,
-    pub time_ns: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -506,14 +504,13 @@ Target: 90% line coverage of the `comms` module, measured with
 | Limit | Formula or value | Class |
 |:--|:--|:--|
 | Payload ceiling $P$ | $\le 512$ B | Chosen |
-| Framing overhead | 6 B ($2\text{ B sync} + 2\text{ B len} + 2\text{ B CRC}$) | Fixed |
-| Frame capacity | $P + 6 \le 518$ B | Derived |
+| Framing overhead $H$ | 6 B ($2\text{ B sync} + 2\text{ B len} + 2\text{ B CRC}$) | Fixed |
+| Frame capacity $F$ | $P + H \le 518$ B | Derived |
 | Record capacity | 65,536 (`u16` id) | Fixed |
 | Discovery partition | Name $\le 64$ B; Description $\le 384$ B; IDs 16 B; Headroom 48 B | Derived |
 | Fault record partition | Location $\le 128$ B; Message $\le 256$ B; Metadata 16 B; Headroom 112 B | Derived |
 | CRC-16 error detection | $HD \ge 4$ for payload $\le 512$ B (4,096 bits); all bursts $\le 16$ bits | Derived |
 | Frame loss per event | $\le 1$ frame (via sync rescan mechanism) | Derived |
-| Serialization jitter | $\le 10\ \mu\text{s}$ ($10^{-5} f$ cycles) | Chosen |
 | UART 115,200 rate | $R = 11,520$ B/s ($45.0\text{ ms}$ per 518-B frame) | Protocol |
 | USB FS bulk rate | $R = 1,216,000$ B/s ($0.43\text{ ms}$ per 518-B frame) | Hardware |
 | USB HS bulk rate | $R = 53,248,000$ B/s ($9.7\ \mu\text{s}$ per 518-B frame) | Hardware |
@@ -521,7 +518,6 @@ Target: 90% line coverage of the `comms` module, measured with
 - **Single-frame discovery and fault records**: $64 + 384 + 16 = 464\text{ B} \le 512\text{ B}$; $128 + 256 + 16 = 400\text{ B} \le 512\text{ B}$.
 - **Framing loss isolation**: Emitting `0xAA` on CRC failure and rescanning from `sync + 1` ensures at most the single corrupted frame is lost while keeping interleaved log text exact.
 - **Error detection**: Polynomial `0x1021` guarantees $HD \ge 4$ up to 4,096 bits [5] and catches all burst errors $\le 16$ bits [6].
-- **Jitter budget**: $10\ \mu\text{s}$ represents $\le 1\%$ of a 1 kHz control loop deadline ($1,000\ \mu\text{s}$).
 
 *All telemetry framing operates strictly on pre-allocated static buffers with zero dynamic heap allocation.*
 
@@ -556,7 +552,8 @@ Target: 90% line coverage of the `comms` module, measured with
 |:---------|:------------------|:----------------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | 1.0      | August 29, 2026   | @MitchellDScott | `HostComms` transport trait, telemetry framing and the `serial2` host transport.                                                                                   |
 | 2.0      | November 8, 2026  | @MitchellDScott | Requirement traceability matrix, PROTOCOL_VERSION and TargetInfo wire contract, and golden wire vectors. Affects C-2, FR-2, FR-3, FR-6, FR-9, NFR-1, NFR-2, NFR-3. |
-| 3.0 | November 19, 2026 | Antigravity | Link discovery record schemas to test-suite, add ConstantInfo, and remove target-side ASCII formatting. Affects FR-7. |
+| 3.0 | November 20, 2026 | Antigravity | Link discovery record schemas to test-suite, add ConstantInfo, and remove target-side ASCII formatting. Affects FR-7. |
+| 4.0 | November 21, 2026 | Antigravity | Drop time_ns from MetricReport wire schema and remove arbitrary §7 serialization jitter guard rail. Affects FR-9. |
 
 ---
 

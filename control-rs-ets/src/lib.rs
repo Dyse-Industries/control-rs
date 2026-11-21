@@ -66,7 +66,7 @@
 pub use profiler::CortexMProfiler;
 #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 pub use profiler::RiscvProfiler;
-pub use profiler::{CPUProfiler, HostCPUProfiler};
+pub use profiler::{CPUProfiler, HostCPUProfiler, TestMetrics};
 pub use server::{Context, Server};
 pub use settings::Setting;
 

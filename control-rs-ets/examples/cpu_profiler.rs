@@ -3,8 +3,7 @@
 //! Demonstrates the `control-rs-ets` hardware profiling hooks:
 //!
 //! 1. `CPUProfiler` trait: abstract interface for target performance metrics
-//!    (clock cycles, elapsed wall-clock duration, stack pointer and boundaries,
-//!    and interrupt isolation).
+//!    (clock cycles, stack pointer and boundaries, and interrupt isolation).
 //! 2. Stack painting and high-watermark inspection: sentinel word painting
 //!    (`0xCDCD_CDCD`) and linear scan for peak stack depth without external probes.
 

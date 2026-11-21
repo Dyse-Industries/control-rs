@@ -28,46 +28,46 @@ Usage scenarios:
 
 #### 2.1 Functional Requirements
 
-- **FR-1 — Range-valued numeric substitution**: A numeric value denotes a
+- **FR-1 - Range-valued numeric substitution**: A numeric value denotes a
   closed range of reals and stands in for a scalar wherever crate algorithms
   are already generic over their element type. Algorithms are not rewritten to
   know about ranges.
-- **FR-2 — Sound enclosure**: Evaluating an algorithm on input ranges yields a
+- **FR-2 - Sound enclosure**: Evaluating an algorithm on input ranges yields a
   result range containing every result the scalar algorithm would produce for
   any point in those inputs. Without inclusion a passing test proves nothing.
-- **FR-3 — Enclosure valid under round-to-nearest**: Rounding error committed
+- **FR-3 - Enclosure valid under round-to-nearest**: Rounding error committed
   while computing the enclosure stays inside it, on targets that offer no way
   to change the floating-point rounding mode.
-- **FR-4 — Range verdict**: A property reduces its result range to a pass or
+- **FR-4 - Range verdict**: A property reduces its result range to a pass or
   fail on target. A range that straddles the acceptance bound fails; the check
   does not silently narrow to a midpoint.
-- **FR-5 — Instantiation as ordinary suite entries**: A bounded set of type and
+- **FR-5 - Instantiation as ordinary suite entries**: A bounded set of type and
   dimension instantiations registers as individual ETS test entries, so a
   failure names the instantiation that produced it. The bound is author-supplied,
   as in published bounded-exhaustive tooling [4].
 
 #### 2.2 Non-Functional Requirements
 
-- **NFR-1 — Target execution**: The range type compiles and runs on the crate's
+- **NFR-1 - Target execution**: The range type compiles and runs on the crate's
   embedded targets under `no_std` with no allocation.
-- **NFR-2 — No new dependency**: The capability adds no third-party crate to
+- **NFR-2 - No new dependency**: The capability adds no third-party crate to
   the dependency tree, consistent with the standing rule to minimize
   dependencies.
-- **NFR-3 — Pay-per-use footprint**: Suites that do not instantiate a property
+- **NFR-3 - Pay-per-use footprint**: Suites that do not instantiate a property
   at the range type carry no flash or stack cost for it.
 
 #### 2.3 Constraints
 
-- **C-1 — Elementary arithmetic only**: Ranges support addition, subtraction,
+- **C-1 - Elementary arithmetic only**: Ranges support addition, subtraction,
   multiplication, division, and square root. Transcendental enclosures
   (exponential, logarithm, trigonometry) are out of scope, so the range type
   satisfies the crate's scalar-level bounds but not its full floating-point
   bound.
-- **C-2 — Binary floating-point elements**: `f32` and `f64` only. Fixed-point
+- **C-2 - Binary floating-point elements**: `f32` and `f64` only. Fixed-point
   and complex element types are out of scope.
-- **C-3 — Existing suite registration is unchanged**: No new procedural macro
+- **C-3 - Existing suite registration is unchanged**: No new procedural macro
   and no change to how ETS suites are declared or discovered.
-- **C-4 — Does not replace host oracle validation**: Cross-checks against host
+- **C-4 - Does not replace host oracle validation**: Cross-checks against host
   oracles conformant to `documentation/vv/cross-compare-design.md` remain the
   validation layer; this design adds a verification technique beside them.
 
@@ -360,7 +360,7 @@ Cortex-M target is a measurement that has not been taken.
 | 1.0      | September 18, 2026 | @MitchellDScott | Range-valued property tests for ETS suites. |
 | 2.0      | September 25, 2026 | @MitchellDScott | Deferred: removed from the roadmap.         |
 | 3.0      | September 28, 2026 | @MitchellDScott | Saturating arithmetic contract (§4.4).      |
-| 4.0 | November 19, 2026 | Antigravity | Add verification condition table, IEEE numeric citations, and canonical header ID. |
+| 4.0 | November 20, 2026 | Antigravity | Add verification condition table, IEEE numeric citations, and canonical header ID. |
 
 ---
 
