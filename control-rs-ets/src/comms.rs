@@ -211,8 +211,6 @@ pub enum Telemetry<'a> {
         suite_id: u16,
         /// The ID of the test.
         test_id: u16,
-        /// Elapsed time of the test run in microseconds.
-        time_us: u64,
     },
     /// Metadata about a setting within a suite.
     SettingInfo {
@@ -904,7 +902,6 @@ mod tests {
                 stack_peak: 2048,
                 suite_id: 7,
                 test_id: 9,
-                time_us: 654_321,
             },
         ];
         for v in &variants {
@@ -997,7 +994,6 @@ mod tests {
                 stack_peak: 256,
                 suite_id: 1,
                 test_id: 2,
-                time_us: 420,
             },
             Telemetry::SettingInfo {
                 description: "Setting desc",

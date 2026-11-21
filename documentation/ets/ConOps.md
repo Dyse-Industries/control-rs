@@ -67,7 +67,7 @@ flowchart LR
     ETS -->|" 3. Verdict & Failure Record "| HOST
 ```
 
-*Figure 3.1: Algorithm & Unit Test Execution — Host-native algorithmic
+*Figure 3.1: Algorithm & Unit Test Execution - Host-native algorithmic
 verification during early stage control design and continuous integration.*
 
 ### 3.2 Target Emulation (QEMU)
@@ -86,7 +86,7 @@ flowchart LR
     end
 ```
 
-*Figure 3.2: Target Emulation (QEMU) — Pre-silicon cross-architecture validation
+*Figure 3.2: Target Emulation (QEMU) - Pre-silicon cross-architecture validation
 in automated build and regression pipelines.*
 
 ### 3.3 Hardware Benchmarking (Silicon DUT)
@@ -98,7 +98,7 @@ flowchart LR
     subgraph MCU ["Physical Microcontroller (Device Under Test)"]
         S1["1. Bracket Entry<br/>Mask Interrupts & Paint Stack"]
         S2[["2. Test Execution<br/>Run on Target Silicon Core"]]
-        S3["3. Bracket Exit<br/>Sample Cycles, SysTick & Peak Stack"]
+        S3["3. Bracket Exit<br/>Sample Cycles & Peak Stack"]
         S1 --> S2 --> S3
     end
 
@@ -106,7 +106,7 @@ flowchart LR
     S3 -->|" Metrics Telemetry Frame "| HOST
 ```
 
-*Figure 3.3: Hardware Benchmarking — Empirical timing closure and stack budget
+*Figure 3.3: Hardware Benchmarking - Empirical timing closure and stack budget
 validation on physical microcontroller silicon.*
 
 ### 3.4 Hardware-in-the-Loop Simulation (Closed-Loop Control)
@@ -132,7 +132,7 @@ flowchart LR
     ETS -->|" 4. Control Response "| HOST
 ```
 
-*Figure 3.4.1: Modified DUT Simulation — Benchtop closed-loop control and
+*Figure 3.4.1: Modified DUT Simulation - Benchtop closed-loop control and
 transient verification via target-injected plant dynamics.*
 
 #### 3.4.2 Unmodified DUT (External ETS Rig)
@@ -155,7 +155,7 @@ flowchart LR
     RIG -->|" 4. Telemetry Frame "| HOST
 ```
 
-*Figure 3.4.2: Unmodified DUT Rig — Flight-representative qualification testing
+*Figure 3.4.2: Unmodified DUT Rig - Flight-representative qualification testing
 of release binaries against electrical interface hardware.*
 
 ### 3.5 Telemetry & Data Acquisition
@@ -173,7 +173,7 @@ flowchart LR
     MCU -->|" Telemetry "| HOST
 ```
 
-*Figure 3.5: Telemetry & Data Acquisition — Real-time sensor stream ingestion
+*Figure 3.5: Telemetry & Data Acquisition - Real-time sensor stream ingestion
 for system identification and physical plant characterization.*
 
 ### 3.6 Live Parameter Tuning
@@ -193,6 +193,6 @@ flowchart LR
     C -->|" Telemetry Response "| HOST
 ```
 
-*Figure 3.6: Live Parameter Tuning — In-situ controller calibration and gain
+*Figure 3.6: Live Parameter Tuning - In-situ controller calibration and gain
 adjustment during active vehicle field commissioning.*
 

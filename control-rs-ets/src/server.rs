@@ -20,6 +20,7 @@ use crate::SuiteDescriptor;
 use crate::comms::{
     Command, HostComms, PROTOCOL_VERSION, Telemetry, TestState,
 };
+pub use crate::profiler::TestMetrics;
 use crate::settings::SettingValue;
 
 // --- Static variables ---
@@ -131,16 +132,6 @@ pub struct Server<'a, C, P> {
 /// Indicates success or contains transport error `E`.
 pub type ServerResult<E> = Result<(), E>;
 
-/// Performance metrics measured during a test execution.
-pub struct TestMetrics {
-    /// Number of elapsed CPU cycles.
-    pub cycles: u64,
-    /// Peak stack usage in bytes.
-    pub stack_peak: u32,
-    /// Elapsed wall-clock time in microseconds.
-    pub time_us: u64,
-}
-
 /// Represents the active state of a Server execution indicator.
 ///
 /// Tracks execution indexes or flags idle state via atomic operations.
@@ -184,7 +175,7 @@ impl<C, P> Context<C, P> {
 
 #[allow(clippy::type_complexity)]
 impl<C: HostComms, P: crate::profiler::CPUProfiler> Context<C, P> {
-    /// Profile the execution of a test function, measuring cycles, stack and time.
+    /// Profile the execution of a test function, measuring cycles and peak stack usage.
     pub fn profile_test<F>(&self, test_fn: F) -> TestMetrics
     where
         F: FnOnce(),
@@ -197,15 +188,11 @@ impl<C: HostComms, P: crate::profiler::CPUProfiler> Context<C, P> {
         }
 
         let mut start_cycles = 0;
-        let mut start_time_ns = 0;
         let mut end_cycles = 0;
-        let mut end_time_ns = 0;
 
         self.cpu_utils.disable_interrupts(|| {
             start_cycles = self.cpu_utils.get_cycles();
-            start_time_ns = self.cpu_utils.get_nanos();
             test_fn();
-            end_time_ns = self.cpu_utils.get_nanos();
             end_cycles = self.cpu_utils.get_cycles();
         });
 
@@ -213,13 +200,16 @@ impl<C: HostComms, P: crate::profiler::CPUProfiler> Context<C, P> {
         // to paint the stack. The stack was painted with sentinel bytes and reading occurs within
         // the valid boundaries calculated during the painting phase.
         let elapsed_stack = unsafe { self.cpu_utils.read_stack_peak(sp) };
-        let elapsed_cycles = end_cycles.saturating_sub(start_cycles);
-        let elapsed_time_us = end_time_ns.saturating_sub(start_time_ns) / 1000;
+        let mask = match self.cpu_utils.counter_width() {
+            0 => 0,
+            w if w >= 64 => u64::MAX,
+            w => (1u64 << w).wrapping_sub(1),
+        };
+        let elapsed_cycles = (end_cycles.wrapping_sub(start_cycles)) & mask;
 
         TestMetrics {
             cycles: elapsed_cycles,
             stack_peak: elapsed_stack,
-            time_us: elapsed_time_us,
         }
     }
 
@@ -414,7 +404,6 @@ where
                 suite_id,
                 test_id,
                 cycles: metrics.cycles,
-                time_us: metrics.time_us,
                 stack_peak: metrics.stack_peak,
             })?;
         self.context.comms.flush()?;
@@ -1244,14 +1233,14 @@ mod tests {
     }
 
     #[test]
-    fn profiling_reports_elapsed_cycles_and_microseconds() {
+    fn profiling_reports_elapsed_cycles_and_stack_peak() {
         let context = Context::new(
             quiet_comms(),
             ClockProfiler::new([100, 350], [2_000, 7_500]),
         );
         let metrics = context.profile_test(|| {});
         assert_eq!(metrics.cycles, 250);
-        assert_eq!(metrics.time_us, 5, "5500 ns is 5 whole microseconds");
+        assert_eq!(metrics.stack_peak, 0);
     }
 
     #[test]

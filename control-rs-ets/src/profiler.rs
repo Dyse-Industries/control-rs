@@ -3,7 +3,7 @@
 //! # Description
 //!
 //! This module provides the `CPUProfiler` trait and architecture-specific implementations
-//! to measure hardware performance metrics (such as clock cycles, timing and stack consumption)
+//! to measure hardware performance metrics (such as clock cycles and stack consumption)
 //! during ETS tests.
 //!
 //! # Core Concepts
@@ -13,8 +13,14 @@
 //!   with sentinel bytes to compute high-water-mark stack usage safely.
 //! - **Platform Implementations**: Cortex-M DWT-based and RISC-V CSR-based profiling structures.
 
-/// Maximum number of retries for reading `SysTick` before falling back to whole-millisecond ticks.
-pub const MAX_SYSTICK_RETRIES: usize = 8;
+/// Performance metrics measured during a test execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestMetrics {
+    /// Number of elapsed CPU cycles.
+    pub cycles: u64,
+    /// Peak stack usage in bytes.
+    pub stack_peak: u32,
+}
 
 /// Target-specific utilities for CPU profiling, stack tracking and interrupt management during ETS tests.
 ///
@@ -37,20 +43,23 @@ pub const MAX_SYSTICK_RETRIES: usize = 8;
 /// struct MockProfiler;
 /// impl CPUProfiler for MockProfiler {
 ///     fn get_cycles(&self) -> u64 { 100 }
-///     fn get_nanos(&self) -> u64 { 1000 }
 ///     fn get_sp(&self) -> usize { 0 }
 ///     fn get_stack_end(&self) -> usize { 0 }
 /// }
 ///
 /// let profiler = MockProfiler;
 /// assert_eq!(profiler.get_cycles(), 100);
-/// assert_eq!(profiler.get_nanos(), 1000);
 /// ```
 pub trait CPUProfiler {
     /// Whether this profiler has a cycle-accurate hardware clock.
     /// Returns false on architectures lacking DWT or cycle counters (for example, ARMv6-M).
     fn has_clock(&self) -> bool {
         true
+    }
+
+    /// Bit width $w$ of the hardware cycle counter (`32` for DWT/`mpccr`, `64` for RISC-V `mcycle`, `0` when absent).
+    fn counter_width(&self) -> u8 {
+        if self.has_clock() { 64 } else { 0 }
     }
 
     /// Board identifier reported in `Telemetry::TargetInfo`; `0` when the
@@ -122,13 +131,18 @@ pub trait CPUProfiler {
     /// * `u64` - The current clock cycle count.
     fn get_cycles(&self) -> u64;
 
-    /// Get the current time in nanoseconds.
+    /// Get the current monotonic time in nanoseconds.
     ///
-    /// Used to compute elapsed wall-clock execution time of tests.
+    /// Used by the ETS executive to timestamp diagnostic error logs (`LogMessage`).
+    /// Test execution profiling measures CPU cycles (`get_cycles`) exclusively.
+    /// The default implementation returns 0 for platforms where monotonic hardware
+    /// timers are unconfigured.
     ///
     /// # Returns
     /// * `u64` - The current timestamp in nanoseconds.
-    fn get_nanos(&self) -> u64;
+    fn get_nanos(&self) -> u64 {
+        0
+    }
 
     /// Get the current stack pointer.
     ///
@@ -259,20 +273,54 @@ pub trait CPUProfiler {
     fn reset(&self) -> ! {
         loop {}
     }
+
+    /// Runs a test function and returns elapsed CPU cycles masked to the counter width.
+    #[inline(never)]
+    fn run_clock(&self, f: fn()) -> u64 {
+        let c0 = self.get_cycles();
+        f();
+        let c1 = self.get_cycles();
+        let mask = match self.counter_width() {
+            0 => 0,
+            w if w >= 64 => u64::MAX,
+            w => (1u64 << w).wrapping_sub(1),
+        };
+        (c1.wrapping_sub(c0)) & mask
+    }
+
+    /// Executes a closure inside a stack-painted bracket, returning the closure result and peak stack usage in bytes.
+    fn run_stack<F, R>(&self, f: F) -> (R, u32)
+    where
+        F: FnOnce() -> R,
+    {
+        let sp = self.get_sp();
+        // SAFETY: paint_stack enforces safety margins to protect active stack frames.
+        unsafe {
+            self.paint_stack(sp);
+        }
+        let res = f();
+        // SAFETY: read_stack_peak queries relative to the same sp reference point.
+        let peak = unsafe { self.read_stack_peak(sp) };
+        (res, peak)
+    }
+
+    /// Runs a test function within a stack-painted and interrupt-isolated bracket, returning `TestMetrics`.
+    fn run_profiled(&self, f: fn()) -> TestMetrics {
+        let (cycles, stack_peak) =
+            self.run_stack(|| self.disable_interrupts(|| self.run_clock(f)));
+        TestMetrics { cycles, stack_peak }
+    }
+
+    /// Runs a test function within a stack-painted bracket with interrupts unmasked, returning `TestMetrics`.
+    fn run_profiled_unmasked(&self, f: fn()) -> TestMetrics {
+        let (cycles, stack_peak) = self.run_stack(|| self.run_clock(f));
+        TestMetrics { cycles, stack_peak }
+    }
 }
 
 /// Mock CPU profiler for host-side testing and simulation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HostCPUProfiler;
-
-/// Hardware reading snapshot from ARM Cortex-M `SysTick` down-counter and status.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SysTickReading {
-    /// The current 24-bit down-counter value (`SYST_CVR`).
-    pub current: u32,
-    /// Whether the `SysTick` exception is pending in ICSR (`PENDSTSET`).
-    pub pending: bool,
-}
 
 impl CPUProfiler for HostCPUProfiler {
     fn get_cycles(&self) -> u64 {
@@ -301,32 +349,16 @@ impl CPUProfiler for HostCPUProfiler {
 /// Target-specific implementation of `CPUProfiler` for ARM Cortex-M microcontrollers.
 ///
 /// This structure tracks execution cycles using the ARM DWT (Data Watchpoint and Trace) cycle
-/// counter, measures elapsed time using the SysTick timer and inspects the stack using linker symbols.
+/// counter and inspects the stack using linker symbols.
 #[cfg(target_arch = "arm")]
-pub struct CortexMProfiler {
-    clock_frequency: u32,
-    ticks: &'static core::sync::atomic::AtomicU32,
-}
+pub struct CortexMProfiler;
 
 #[cfg(target_arch = "arm")]
 impl CortexMProfiler {
     /// Creates a new `CortexMProfiler` instance.
-    ///
-    /// # Arguments
-    /// * `clock_frequency` - CPU core clock frequency in Hz.
-    /// * `ticks` - A static reference to an atomic millisecond counter updated by SysTick.
-    ///
-    /// # Returns
-    /// * `Self` - The Cortex-M profiler instance.
     #[must_use]
-    pub const fn new(
-        clock_frequency: u32,
-        ticks: &'static core::sync::atomic::AtomicU32,
-    ) -> Self {
-        Self {
-            clock_frequency,
-            ticks,
-        }
+    pub const fn new() -> Self {
+        Self
     }
 }
 
@@ -336,8 +368,8 @@ impl CPUProfiler for CortexMProfiler {
         cfg!(target_has_atomic = "ptr")
     }
 
-    fn core_clock_hz(&self) -> u32 {
-        self.clock_frequency
+    fn counter_width(&self) -> u8 {
+        if self.has_clock() { 32 } else { 0 }
     }
 
     fn disable_interrupts<F, R>(&self, f: F) -> R
@@ -360,38 +392,6 @@ impl CPUProfiler for CortexMProfiler {
         {
             0
         }
-    }
-
-    fn get_nanos(&self) -> u64 {
-        let reload =
-            self.clock_frequency.saturating_div(1000).saturating_sub(1);
-        for _ in 0..MAX_SYSTICK_RETRIES {
-            let ms1 = u64::from(
-                self.ticks.load(core::sync::atomic::Ordering::Relaxed),
-            );
-            let current = cortex_m::peripheral::SYST::get_current();
-            let icsr =
-                unsafe { core::ptr::read_volatile(0xE000_ED04 as *const u32) };
-            cortex_m::asm::isb();
-            let ms2 = u64::from(
-                self.ticks.load(core::sync::atomic::Ordering::Relaxed),
-            );
-            if ms1 == ms2 {
-                let reading = SysTickReading {
-                    current,
-                    pending: (icsr & (1 << 26)) != 0,
-                };
-                return calculate_systick_nanos(
-                    ms1,
-                    reading,
-                    reload,
-                    self.clock_frequency,
-                );
-            }
-        }
-        let ms =
-            u64::from(self.ticks.load(core::sync::atomic::Ordering::Relaxed));
-        ms.saturating_mul(1_000_000)
     }
 
     fn get_sp(&self) -> usize {
@@ -450,32 +450,24 @@ impl CPUProfiler for CortexMProfiler {
 
 /// Target-specific implementation of `CPUProfiler` for RISC-V targets.
 ///
-/// This structure tracks execution cycles using the RISC-V `mcycle` CSR register,
-/// measures elapsed time using the `time` CSR register and calculates stack limits using linker-defined variables.
+/// This structure tracks execution cycles using the RISC-V `mcycle` CSR register
+/// and calculates stack limits using linker-defined variables.
 #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
-pub struct RiscvProfiler {
-    clock_frequency: u32,
-}
+pub struct RiscvProfiler;
 
 #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 impl RiscvProfiler {
     /// Creates a new `RiscvProfiler` instance.
-    ///
-    /// # Arguments
-    /// * `clock_frequency` - Timer/CSR ticking frequency in Hz.
-    ///
-    /// # Returns
-    /// * `Self` - RISC-V profiler instance.
     #[must_use]
-    pub const fn new(clock_frequency: u32) -> Self {
-        Self { clock_frequency }
+    pub const fn new() -> Self {
+        Self
     }
 }
 
 #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 impl CPUProfiler for RiscvProfiler {
-    fn core_clock_hz(&self) -> u32 {
-        self.clock_frequency
+    fn counter_width(&self) -> u8 {
+        64
     }
 
     fn disable_interrupts<F, R>(&self, f: F) -> R
@@ -505,17 +497,14 @@ impl CPUProfiler for RiscvProfiler {
     }
 
     fn get_cycles(&self) -> u64 {
-        riscv::register::mcycle::read() as u64
-    }
-
-    fn get_nanos(&self) -> u64 {
         #[cfg(target_arch = "riscv32")]
-        let ticks = riscv::register::time::read64();
+        {
+            riscv::register::mcycle::read64()
+        }
         #[cfg(target_arch = "riscv64")]
-        let ticks = riscv::register::time::read() as u64;
-
-        (ticks as u64).saturating_mul(1_000_000_000)
-            / (self.clock_frequency as u64)
+        {
+            riscv::register::mcycle::read() as u64
+        }
     }
 
     fn get_sp(&self) -> usize {
@@ -583,36 +572,18 @@ const fn fpu_flags_from(
     }
 }
 
-/// Calculates wall-clock nanoseconds from a `SysTick` reading and millisecond ticks,
-/// reconciling pending counter rollovers.
-#[must_use]
-pub fn calculate_systick_nanos(
-    ms: u64,
-    reading: SysTickReading,
-    reload: u32,
-    clock_frequency_hz: u32,
-) -> u64 {
-    let adjusted_ms = if reading.pending && reading.current > reload / 2 {
-        ms.saturating_add(1)
-    } else {
-        ms
-    };
-    let cycles = reload.saturating_sub(reading.current);
-    let cycles_per_us = u64::from(clock_frequency_hz) / 1_000_000;
-    let fractional_us =
-        u64::from(cycles).checked_div(cycles_per_us).unwrap_or(0);
-    let us = adjusted_ms
-        .saturating_mul(1000)
-        .saturating_add(fractional_us);
-    us.saturating_mul(1000)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     struct TestProfiler {
         stack: [u32; 64],
+    }
+
+    struct ModuloTestProfiler {
+        readings: [u64; 2],
+        read_idx: core::cell::Cell<usize>,
+        width: u8,
     }
 
     impl TestProfiler {
@@ -638,6 +609,33 @@ mod tests {
         }
         fn get_stack_end(&self) -> usize {
             core::ptr::addr_of!(self.stack[0]) as usize
+        }
+    }
+
+    impl ModuloTestProfiler {
+        fn new(readings: [u64; 2], width: u8) -> Self {
+            Self {
+                readings,
+                read_idx: core::cell::Cell::new(0),
+                width,
+            }
+        }
+    }
+
+    impl CPUProfiler for ModuloTestProfiler {
+        fn counter_width(&self) -> u8 {
+            self.width
+        }
+        fn get_cycles(&self) -> u64 {
+            let idx = self.read_idx.get();
+            self.read_idx.set(idx.wrapping_add(1));
+            self.readings.get(idx & 1).copied().unwrap_or(0)
+        }
+        fn get_sp(&self) -> usize {
+            0
+        }
+        fn get_stack_end(&self) -> usize {
+            0
         }
     }
 
@@ -736,153 +734,36 @@ mod tests {
     }
 
     #[test]
-    fn test_naive_systick_rollover_flaw_and_hardened_resolution() {
-        // Setup a 600 MHz clock (for example, Teensy 4 / i.MX RT1062, where 1 ms = 600,000 cycles)
-        let clock_freq = 600_000_000u32;
-        let reload = clock_freq / 1000 - 1; // 599_999 cycles
+    fn test_run_clock_counter_width_modulo_wrap() {
+        // 32-bit counter wrapping across 0xFFFF_FFF0 to 0x0000_0010 (delta = 32 cycles)
+        let p32 = ModuloTestProfiler::new([0xFFFF_FFF0, 0x0000_0010], 32);
+        let elapsed32 = p32.run_clock(|| {});
+        assert_eq!(elapsed32, 32);
 
-        // Sample 1: Just before rollover (at the end of millisecond 10)
-        let ms_before = 10u64;
-        let current_before = 5u32; // down-counter is nearly at zero (599,994 cycles elapsed)
+        // 64-bit counter wrapping across u64::MAX - 9 to 10 (delta = 20 cycles)
+        let p64 = ModuloTestProfiler::new([u64::MAX.wrapping_sub(9), 10], 64);
+        let elapsed64 = p64.run_clock(|| {});
+        assert_eq!(elapsed64, 20);
 
-        // Naive calculation (without pending rollover detection):
-        // (ms * 1000 + (reload - current) / cycles_per_us) * 1000
-        let naive_before = {
-            let cycles = reload - current_before;
-            let microsecond = ms_before * 1000
-                + u64::from(cycles) / u64::from(clock_freq / 1_000_000);
-            microsecond * 1000
-        };
-        // At 600 MHz, 599,994 cycles / 600 = 999 microseconds.
-        // naive_before = (10 * 1000 + 999) * 1000 = 10_999_000 nanoseconds.
-        assert_eq!(naive_before, 10_999_000);
-
-        // Sample 2: Immediately after rollover in hardware (counter wrapped to reload - 10,
-        // and ICSR PENDSTSET is set), but the software interrupt has not yet incremented ticks.
-        let ms_after = 10u64; // Stale! The ISR hasn't executed yet.
-        let current_after = reload - 10; // Counter reloaded and has only elapsed 10 cycles.
-        let icsr_pending = true;
-
-        let naive_after = {
-            let cycles = reload - current_after;
-            let microsecond = ms_after * 1000
-                + u64::from(cycles) / u64::from(clock_freq / 1_000_000);
-            microsecond * 1000
-        };
-        // At 600 MHz, 10 cycles / 600 = 0 microseconds.
-        // naive_after = (10 * 1000 + 0) * 1000 = 10_000_000 nanoseconds.
-        assert_eq!(naive_after, 10_000_000);
-
-        // --- NEGATIVE TEST ASSERTION ---
-        // Verify that the naive implementation is demonstrably flawed:
-        // despite time moving forward in hardware, the computed timestamp went BACKWARDS by 999 microseconds!
-        assert!(
-            naive_after < naive_before,
-            "Flaw confirmed: naive SysTick calculation stepped backwards in time ({naive_after} < {naive_before})"
-        );
-        let time_regression_ns = naive_before - naive_after;
-        assert_eq!(
-            time_regression_ns, 999_000,
-            "Naive implementation suffered a 999 microsecond backward retrograde glitch"
-        );
-
-        // --- HARDENED RESOLUTION ASSERTION ---
-        // Verify that calculate_systick_nanos detects the pending rollover and reconciles ms,
-        // ensuring strictly monotonic time progression.
-        let reading_before = SysTickReading {
-            current: current_before,
-            pending: false,
-        };
-        let reading_after = SysTickReading {
-            current: current_after,
-            pending: icsr_pending,
-        };
-        let hardened_before = calculate_systick_nanos(
-            ms_before,
-            reading_before,
-            reload,
-            clock_freq,
-        );
-        let hardened_after = calculate_systick_nanos(
-            ms_after,
-            reading_after,
-            reload,
-            clock_freq,
-        );
-
-        assert_eq!(hardened_before, 10_999_000);
-        assert_eq!(hardened_after, 11_000_000); // Correctly accounts for next millisecond (11 ms + 0 us)!
-        assert!(
-            hardened_after > hardened_before,
-            "Hardened implementation must advance monotonically across rollover ({hardened_after} > {hardened_before})"
-        );
+        // 0-width (no hardware clock) returns 0
+        let p0 = ModuloTestProfiler::new([100, 200], 0);
+        let elapsed0 = p0.run_clock(|| {});
+        assert_eq!(elapsed0, 0);
     }
 
     #[test]
-    fn test_systick_nanos_boundary_cases() {
-        let clock_freq = 600_000_000u32;
-        let reload = clock_freq / 1000 - 1;
+    fn test_run_profiled_composition() {
+        let p = ModuloTestProfiler::new([1000, 1500], 32);
+        let metrics = p.run_profiled(|| {});
+        assert_eq!(metrics.cycles, 500);
+        assert_eq!(metrics.stack_peak, 0);
+    }
 
-        // Start of millisecond (current == reload)
-        let at_start = calculate_systick_nanos(
-            5,
-            SysTickReading {
-                current: reload,
-                pending: false,
-            },
-            reload,
-            clock_freq,
-        );
-        assert_eq!(at_start, 5_000_000);
-
-        // Late in millisecond before rollover (current small, pending false)
-        let near_end = calculate_systick_nanos(
-            5,
-            SysTickReading {
-                current: 50,
-                pending: false,
-            },
-            reload,
-            clock_freq,
-        );
-        assert_eq!(near_end, 5_999_000);
-
-        // Rollover occurred after read (current small, pending true):
-        // Because current <= reload / 2, it belongs to the pre-rollover interval.
-        let wrap_after_read = calculate_systick_nanos(
-            5,
-            SysTickReading {
-                current: 50,
-                pending: true,
-            },
-            reload,
-            clock_freq,
-        );
-        assert_eq!(wrap_after_read, 5_999_000);
-
-        // Exact mid-point rollover boundary case (current == reload / 2, pending true):
-        // Must NOT treat current == reload / 2 as post-rollover (strict > required).
-        let at_mid_point = calculate_systick_nanos(
-            5,
-            SysTickReading {
-                current: reload / 2,
-                pending: true,
-            },
-            reload,
-            clock_freq,
-        );
-        assert_eq!(at_mid_point, 5_500_000);
-
-        // Sub-1MHz clock frequency where cycles_per_us evaluates to 0
-        let sub_1mhz = calculate_systick_nanos(
-            5,
-            SysTickReading {
-                current: 50,
-                pending: false,
-            },
-            100,
-            500_000,
-        );
-        assert_eq!(sub_1mhz, 5_000_000);
+    #[test]
+    fn test_run_profiled_unmasked_composition() {
+        let p = ModuloTestProfiler::new([2000, 2800], 32);
+        let metrics = p.run_profiled_unmasked(|| {});
+        assert_eq!(metrics.cycles, 800);
+        assert_eq!(metrics.stack_peak, 0);
     }
 }
