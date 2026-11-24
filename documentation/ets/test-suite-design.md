@@ -2,7 +2,7 @@
 
 ![Date Badge](https://img.shields.io/badge/Date-August_29,_2026-blue)
 ![Author Badge](https://img.shields.io/badge/Author-@MitchellDScott-blueviolet)
-![Design Status Badge](https://img.shields.io/badge/Design%20Status-Draft-orange)
+![Design Status Badge](https://img.shields.io/badge/Design%20Status-Ready-brightgreen)
 
 ### 1. Introduction
 
@@ -114,11 +114,14 @@ flowchart TD
 
 ### 4. Architecture
 
-#### 4.1. Descriptors (`SuiteDescriptor`, `ExecDescriptor`, `ConstantDescriptor`) and Discovery Records
+#### 4.1. Descriptors (`SuiteDescriptor`, `ExecDescriptor`,
+
+`ConstantDescriptor`) and Discovery Records
 
 Serves: FR-1, FR-2, FR-3, FR-6, FR-7, NFR-1, C-1
 
-- Module: `control_rs_ets` (`ConstantDescriptor`, `ConstantInfo`, `ExecDescriptor`,
+- Module: `control_rs_ets` (`ConstantDescriptor`, `ConstantInfo`,
+  `ExecDescriptor`,
   `Profile`, `SettingInfo`, `SettingsSlice`, `SuiteDescriptor`, `SuiteInfo`,
   `TestInfo`).
 - `SuiteDescriptor`, `ExecDescriptor`, and `ConstantDescriptor` are immutable
@@ -435,9 +438,9 @@ static SUITE_PTR: &SuiteDescriptor = &SUITE;
 
 #### 4.7. Dependencies
 
-| Crate | Features | `no_std` | Justification |
-|:------|:---------|:---------|:--------------|
-| `serde` | `derive` (`default-features = false`) | Yes | Zero-allocation serialization derives for `Profile`, `SettingValue`, `SuiteInfo`, `TestInfo`, `ConstantInfo`, and `SettingInfo`. |
+| Crate   | Features                              | `no_std` | Justification                                                                                                                    |
+|:--------|:--------------------------------------|:---------|:---------------------------------------------------------------------------------------------------------------------------------|
+| `serde` | `derive` (`default-features = false`) | Yes      | Zero-allocation serialization derives for `Profile`, `SettingValue`, `SuiteInfo`, `TestInfo`, `ConstantInfo`, and `SettingInfo`. |
 
 ---
 
@@ -454,7 +457,8 @@ static SUITE_PTR: &SuiteDescriptor = &SUITE;
 * **`static_init` runtime initialization**: Rejected. `static_init` is `no_std`
   only on Linux or Redox using futex system calls [6], which is not viable on
   bare metal.
-* **`linkme::DistributedSlice`**: Not adopted. `linkme` 0.3.37 [1] is `#![no_std]`
+* **`linkme::DistributedSlice`**: Not adopted. `linkme` 0.3.37 [1] is
+  `#![no_std]`
   and handles `target_os = "none"` through ELF symbols, but the hand-rolled
   mechanism is a linker fragment and two boundary symbols, already shipped; on
   bare metal a custom `SECTIONS` script must still place the section explicitly,
@@ -469,24 +473,24 @@ static SUITE_PTR: &SuiteDescriptor = &SUITE;
 
 #### 6.1 Verification
 
-| Condition | Requirement | Method    | Target                                                                    | Criterion                                                                                                                          |
-|:----------|:------------|:----------|:--------------------------------------------------------------------------|:-----------------------------------------------------------------------------------------------------------------------------------|
-| VC-1.1    | FR-5        | `libtest` | `control_rs_ets::util::tests::test_get_suites_fn`                         | Discovered suites equal declared suites; section holds exactly 1 pointer per suite; FR-5 holds iff this condition holds            |
-| VC-2.1    | FR-2        | `libtest` | `control_rs_ets::tests::test_exec_descriptor_metadata`                    | Metadata matches source; invoking a case is 1 call through its `fn()` pointer; FR-2 holds iff this condition holds                 |
+| Condition | Requirement | Method    | Target                                                                    | Criterion                                                                                                                                                                    |
+|:----------|:------------|:----------|:--------------------------------------------------------------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| VC-1.1    | FR-5        | `libtest` | `control_rs_ets::util::tests::test_get_suites_fn`                         | Discovered suites equal declared suites; section holds exactly 1 pointer per suite; FR-5 holds iff this condition holds                                                      |
+| VC-2.1    | FR-2        | `libtest` | `control_rs_ets::tests::test_exec_descriptor_metadata`                    | Metadata matches source; invoking a case is 1 call through its `fn()` pointer; FR-2 holds iff this condition holds                                                           |
 | VC-3.1    | FR-3        | `libtest` | `control_rs_ets::tests::test_constant_descriptor_metadata`                | `ConstantDescriptor` exposes name, description, and `SettingValue` in Flash while the source `const` remains usable in `const` contexts; FR-3 holds iff this condition holds |
-| VC-5.1    | FR-4        | `libtest` | `control_rs_ets::server::tests::test_server_set_setting`                  | Values read back equal values set; 0 torn reads; FR-4 holds iff all conditions hold                                                |
-| VC-5.2    | FR-4        | `libtest` | `control_rs_ets::server::tests::test_server_set_setting_type_mismatch`    | `Setting::set` rejects mismatched `SettingValue` variants and unknown suite or setting names, leaving stored values unchanged      |
-| VC-5.3    | FR-4        | `libtest` | `control_rs_ets::server::tests::test_setting_value_partial_eq`            | Setting value equality comparison differentiates distinct types and magnitudes without type confusion                              |
-| VC-5.4    | FR-4        | `libtest` | `control_rs_ets::settings::tests::test_triple_buffer_size_bounds`         | For every `SettingValue` type, `size_of::<TripleBuffer<T>>()` ≤ 3·`size_of::<T>()` + 1, rounded up to `align_of::<T>()`           |
-| VC-6.1    | FR-6        | `libtest` | `control_rs_ets::tests::test_duplicate_constant_names_in_distinct_suites` | Two suites declaring constants with identical names resolve distinct values by suite identity and constant name; FR-6 holds iff this condition holds |
-| VC-7.1    | FR-7        | `libtest` | `control_rs_ets::tests::test_external_globals_are_not_suite_metadata`     | A test may reference external global state while discovery reports only constants and settings declared directly within its suite; FR-7 holds iff this condition holds |
-| VC-9.1    | NFR-1       | `gate`    | `clippy`                                                                  | Clippy verification passes without dynamic heap allocation (`alloc`) on target paths; NFR-1 holds iff both conditions hold         |
-| VC-9.2    | NFR-1       | `libtest` | `control_rs_ets::tests::test_flash_descriptor_sizes`                      | 0 B static RAM; 32-bit / 64-bit, excluding strings: suite with section pointer ≤ 44 / 88 B, case ≤ 24 / 48 B, constant ≤ 32 / 48 B |
-| VC-10.1   | NFR-2       | `gate`    | `virtual-ets`                                                             | 100% of declared suites retained at every `opt-level` with `--gc-sections`; NFR-2 holds iff this condition holds                   |
-| VC-11.1   | C-1         | `gate`    | `clippy`                                                                  | The `clippy` quality gate passes, enforcing `#![no_std]` and zero dynamic heap allocation; C-1 holds iff this condition holds      |
-| VC-12.1   | C-2         | `gate`    | `clippy`                                                                  | The codebase contains zero occurrences of `static mut`; C-2 holds iff this condition holds                                         |
-| VC-13.1   | C-3         | `gate`    | `build`                                                                   | The test suite framework compiles across Cortex-M (v6-M, v7-M, v8-M) and RISC-V targets; C-3 holds iff this condition holds        |
-| VC-14.1   | FR-1        | `libtest` | `control_rs_ets::tests::test_descriptor_string_bounds`                     | Names ≤ 64 B and descriptions ≤ 384 B are accepted; FR-1 holds iff this condition holds                                            |
+| VC-5.1    | FR-4        | `libtest` | `control_rs_ets::server::tests::test_server_set_setting`                  | Values read back equal values set; 0 torn reads; FR-4 holds iff all conditions hold                                                                                          |
+| VC-5.2    | FR-4        | `libtest` | `control_rs_ets::server::tests::test_server_set_setting_type_mismatch`    | `Setting::set` rejects mismatched `SettingValue` variants and unknown suite or setting names, leaving stored values unchanged                                                |
+| VC-5.3    | FR-4        | `libtest` | `control_rs_ets::server::tests::test_setting_value_partial_eq`            | Setting value equality comparison differentiates distinct types and magnitudes without type confusion                                                                        |
+| VC-5.4    | FR-4        | `libtest` | `control_rs_ets::settings::tests::test_triple_buffer_size_bounds`         | For every `SettingValue` type, `size_of::<TripleBuffer<T>>()` ≤ 3·`size_of::<T>()` + 1, rounded up to `align_of::<T>()`                                                      |
+| VC-6.1    | FR-6        | `libtest` | `control_rs_ets::tests::test_duplicate_constant_names_in_distinct_suites` | Two suites declaring constants with identical names resolve distinct values by suite identity and constant name; FR-6 holds iff this condition holds                         |
+| VC-7.1    | FR-7        | `libtest` | `control_rs_ets::tests::test_external_globals_are_not_suite_metadata`     | A test may reference external global state while discovery reports only constants and settings declared directly within its suite; FR-7 holds iff this condition holds       |
+| VC-9.1    | NFR-1       | `gate`    | `clippy`                                                                  | Clippy verification passes without dynamic heap allocation (`alloc`) on target paths; NFR-1 holds iff both conditions hold                                                   |
+| VC-9.2    | NFR-1       | `libtest` | `control_rs_ets::tests::test_flash_descriptor_sizes`                      | 0 B static RAM; 32-bit / 64-bit, excluding strings: suite with section pointer ≤ 44 / 88 B, case ≤ 24 / 48 B, constant ≤ 32 / 48 B                                           |
+| VC-10.1   | NFR-2       | `gate`    | `virtual-ets`                                                             | 100% of declared suites retained at every `opt-level` with `--gc-sections`; NFR-2 holds iff this condition holds                                                             |
+| VC-11.1   | C-1         | `gate`    | `clippy`                                                                  | The `clippy` quality gate passes, enforcing `#![no_std]` and zero dynamic heap allocation; C-1 holds iff this condition holds                                                |
+| VC-12.1   | C-2         | `gate`    | `clippy`                                                                  | The codebase contains zero occurrences of `static mut`; C-2 holds iff this condition holds                                                                                   |
+| VC-13.1   | C-3         | `gate`    | `build`                                                                   | The test suite framework compiles across Cortex-M (v6-M, v7-M, v8-M) and RISC-V targets; C-3 holds iff this condition holds                                                  |
+| VC-14.1   | FR-1        | `libtest` | `control_rs_ets::tests::test_descriptor_string_bounds`                    | Names ≤ 64 B and descriptions ≤ 384 B are accepted; FR-1 holds iff this condition holds                                                                                      |
 
 #### 6.2 Acceptance
 
@@ -512,23 +516,16 @@ static SUITE_PTR: &SuiteDescriptor = &SUITE;
 
 ### 7. Performance & Resource Considerations
 
-| Limit | Formula or value | Class |
-|:--|:--|:--|
-| Suite Flash footprint | $(11 + 6n_c + 7n_s)W + (4W + 16)n_k$ | Derived |
-| `SuiteDescriptor` size | $11W$ (44 B at $W = 4$; 88 B at $W = 8$) | Derived |
-| `ExecDescriptor` size | $6W$ (24 B at $W = 4$; 48 B at $W = 8$) | Derived |
-| `ConstantDescriptor` size | $4W + 16$ (32 B at $W = 4$; 48 B at $W = 8$) | Derived |
-| `Setting` size | $7W$ (28 B at $W = 4$; 56 B at $W = 8$) | Derived |
-| Setting RAM (`TripleBuffer<T>`) | $\lceil (3s + 1)/a \rceil a$; $s$ without CAS | Derived |
-| Metadata static RAM | 0 B | Fixed |
-| Setting primitive types | 8 primitives (`bool`, `f32`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`) | Fixed |
-
-- **`ExecDescriptor` layout ($6W$)**: $2 \times 2W$ (`&str` fat pointers [7]) $+ W$ (`fn()` pointer [8]) $+ 1\text{ B}$ (`Profile`) $+ (W - 1)\text{ B}$ padding.
-- **`ConstantDescriptor` layout ($4W + 16$)**: $2 \times 2W$ (`&str` [7]) $+ 16\text{ B}$ (`SettingValue`).
-- **`Setting` layout ($7W$)**: $2 \times 2W$ (`&str` [7]) $+ 1W$ (`*const ()`) $+ 2 \times 1W$ (`fn()` pointers [8]).
-- **`SuiteDescriptor` layout ($11W$)**: $2 \times 2W$ (`&str` [7]) $+ 3 \times 2W$ (slice fat pointers [7]) $+ W$ (linker section pointer `SUITE_PTR`).
-- **`TripleBuffer<T>` RAM**: 3 slots of size $s$ plus 1 byte atomic tag, aligned to $a$: $\lceil (3s + 1)/a \rceil a$. Without CAS, single slot of size $s$.
-- **Zero static RAM at idle**: Compiled suite, case, and constant metadata reside in Flash ROM (`.rodata`), contributing 0 B to `.data` and `.bss`.
+| Limit                                              | Formula or value                                                                                                                                     | Class   |
+|:---------------------------------------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------|:--------|
+| Suite Flash footprint                              | $\sum^N_{i=0} \left(S_{\text{suite, i}} + \sum^J_{j=0} S_{\text{case, j}} + \sum^K_{k=0} S_{\text{set, k}} + \sum^L_{l=0} S_{\text{const,l}}\right)$ | Derived |
+| `SuiteDescriptor` Flash ($S_{\text{suite, i}}$)    | $11W + \| \text{name}_i \| + \|\text{desc}_i\|$                                                                                                      | Derived |
+| `ExecDescriptor` Flash ($S_{\text{case, j}}$)      | $6W + \| \text{name}_j \| + \|\text{desc}_j\|$                                                                                                       | Derived |
+| `Setting` Flash ($S_{\text{set, k}}$)              | $7W + \| \text{name}_k \| + \|\text{desc}_k\|$                                                                                                       | Derived |
+| `ConstantDescriptor` Flash ($S_{\text{const, l}}$) | $4W + 16 + \|\text{name}_l \| + \|\text{desc}_l\|$                                                                                                   | Derived |
+| Setting RAM (`TripleBuffer<T>`)                    | $\lceil (3s + 1)/a \rceil a$; $s$ without CAS                                                                                                        | Derived |
+| Metadata static RAM                                | 0 B                                                                                                                                                  | Fixed   |
+| Setting primitive types                            | 8 primitives (`bool`, `f32`, `i8`, `i32`, `u8`, `u16`, `u32`, `u64`)                                                                                 | Fixed   |
 
 ---
 
@@ -564,7 +561,7 @@ static SUITE_PTR: &SuiteDescriptor = &SUITE;
 | 1.0      | August 29, 2026   | @MitchellDScott                               | Initial exportable test suite design with linker-section discovery.                                                                                                                                                                 |
 | 2.0      | November 14, 2026 | @MitchellDScott, Antigravity, Claude Opus 5.5 | Replace suite and setting requirements with suite descriptors, read-only constants, triple-buffer dynamic settings, and distributed discovery. Affects C-1, C-2, C-3, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, NFR-1, NFR-2. |
 | 3.0      | November 14, 2026 | @MitchellDScott, Antigravity                  | State suite, case, constant, setting, and discovery requirements as testable needs rather than architectural features. Affects C-1, C-2, C-3, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, NFR-1, NFR-2.                               |
-| 4.0 | November 20, 2026 | Antigravity | Own discovery record schemas in test-suite, add VC-3.1, and cite layout references. Affects FR-6, FR-7. |
+| 4.0 | November 21, 2026 | @MitchellDScott, Antigravity, Gemini 4 Argon (Medium) | Own discovery record schemas in test-suite, add VC-3.1, and specify per-descriptor Flash formulas including string metadata. Affects FR-6, FR-7. |
 
 ---
 
@@ -598,10 +595,13 @@ Available: https://github.com/dtolnay/inventory. Accessed: Aug. 7, 2026.
 2026. [Online]. Available: https://crates.io/crates/static_init. Accessed: Aug.
       7, 2026.
 
-[7] The Rust Project Developers, "Dynamically Sized Types," *The Rust Reference*,
+[7] The Rust Project Developers, "Dynamically Sized Types," *The Rust
+Reference*,
+
 2026. [Online]. Available:
-https://doc.rust-lang.org/reference/dynamically-sized-types.html. Accessed:
-Nov. 18, 2026.
+      https://doc.rust-lang.org/reference/dynamically-sized-types.html.
+      Accessed:
+      Nov. 18, 2026.
 
 [8] Rust Unsafe Code Guidelines Working Group, "Representation of function
 pointers," *Unsafe Code Guidelines Reference*, 2026. [Online]. Available:

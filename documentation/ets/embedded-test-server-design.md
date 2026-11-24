@@ -2,7 +2,7 @@
 
 ![Date Badge](https://img.shields.io/badge/Date-August_29,_2026-blue)
 ![Author Badge](https://img.shields.io/badge/Author-@MitchellDScott-blueviolet)
-![Design Status Badge](https://img.shields.io/badge/Design%20Status-Ready-brightgreen)
+![Design Status Badge](https://img.shields.io/badge/Design%20Status-Draft-orange)
 
 ---
 
@@ -50,40 +50,42 @@ usage and scenarios described in [ConOps](ConOps.md).
   perform a warm system reset on hardware with an exit code in virtualized
   environments.
 - **FR-7 - Execution cycle measurement**: When profiling is requested, the
-  target must measure and report elapsed CPU clock cycles for the executed case.
-  On architectures lacking a hardware cycle counter, the target must report
-  clock
-  absence rather than failing compilation or execution.
-- **FR-8 - Peak stack consumption measurement**: When profiling is requested,
+  target must measure and report an elapsed cycle count for the executed case.
+  The measurement is valid only on targets with a hardware cycle counter.
+- **FR-8 - Execution duration measurement**: When profiling is requested, the
+  target must measure and report elapsed duration in nanoseconds for the
+  executed case. The measurement is valid only on targets with a hardware
+  timer.
+- **FR-9 - Peak stack consumption measurement**: When profiling is requested,
   the target must measure and report the maximum stack memory consumed during
   case execution without corrupting active stack frames.
-- **FR-9 - Interrupt-isolated measurement**: Under default profiling, case
+- **FR-10 - Interrupt-isolated measurement**: Under default profiling, case
   execution must mask preempting interrupts across the measured region; under
   unmasked profiling, execution leaves interrupts unmasked to permit
   interrupt-driven execution and capture real-world ISR latency; when profiling
   is disabled, measurement is omitted.
-- **FR-10 - Target identity reporting**: The target must report its
+- **FR-11 - Target identity reporting**: The target must report its
   board identity, core clock frequency and hardware capability flags over the
   link so the host can interpret timing measurements and platform capabilities
   without out-of-band assumptions.
-- **FR-11 - Resilient telemetry**: The target must stream timestamped, labeled
+- **FR-12 - Resilient telemetry**: The target must stream timestamped, labeled
   records in a framed byte packet with a sync-and-length header and a payload
   checksum.
-- **FR-12 - Test Logging**: User tests must allow their preferred logger, and
+- **FR-13 - Test Logging**: User tests must allow their preferred logger, and
   the server's host link should allow the logger to share the same wire.
-- **FR-13 - Live type-checked parameter tuning**: The target must apply
+- **FR-14 - Live type-checked parameter tuning**: The target must apply
   host-supplied parameter updates at runtime without halting execution, blocking
   the active reader or reflashing firmware.
-- **FR-14 - Target build isolation from host dependencies**: The host-side
+- **FR-15 - Target build isolation from host dependencies**: The host-side
   tooling requires the `std` library, it must not 'leak' into the target builds.
-- **FR-15 - Built-in diagnostic suite**: Target firmware binaries built with
+- **FR-16 - Built-in diagnostic suite**: Target firmware binaries built with
   diagnostic features enabled shall expose a built-in self-diagnostic suite at
   reserved index `suite_id = 0`. When diagnostic features are disabled, the
   diagnostic suite shall be omitted with zero static memory overhead.
-- **FR-16 - Hardware test result CI gate**: ETS must provide a CI gate that
+- **FR-17 - Hardware test result CI gate**: ETS must provide a CI gate that
   validates recorded on-target hardware test results against the current build,
   failing the gate if the hardware results artifact is missing, if either the
-  host runner or target firmware SHA-256 digest diverges, or if any recorded
+  host runner or target firmware SHA-256 digest diverges or if any recorded
   benchmark metric violates its §7 Table A bound.
 
 #### 2.2 Non-Functional Requirements
@@ -141,15 +143,21 @@ classDiagram
 }
 
 class Context~C, P~ {
-+comms: C
++comms: FramedComms~C~
 +cpu_utils: P
 +board_info: BoardInfo
 }
 
-class HostComms {
-<<trait>>
+class FramedComms~C~ {
 +poll_command()
 +send_telemetry()
++flush()
+}
+
+class HostComms {
+<<trait>>
++read()
++write()
 +flush()
 }
 
@@ -176,7 +184,8 @@ class SuiteDescriptor {
 
 Server *-- Context
 Server o-- SuiteDescriptor
-Context *-- HostComms
+Context *-- FramedComms
+FramedComms *-- HostComms
 Context *-- CPUProfiler
 ```
 
@@ -189,7 +198,7 @@ hardware abstractions and registered test suites.
 
 #### 4.1. Workspace Structure & Cross-Compilation
 
-Serves: FR-5, FR-14, C-1, C-2
+Serves: FR-5, FR-15, C-1, C-2
 
 To prevent compilation friction and maintain clean dependency hygiene,
 `control-rs` implements a dual-targeted Cargo workspace structure:
@@ -205,8 +214,8 @@ control-rs (Root Workspace)
 
 #### 4.2. Subsystem Component Architecture & Interconnection
 
-Serves: FR-1, FR-2, FR-3, FR-4, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-13,
-FR-15, NFR-2, C-1
+Serves: FR-1, FR-2, FR-3, FR-4, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-12,
+FR-14, FR-16, NFR-2, C-1
 
 The ETS subsystem coordinates five focused components, each governed by its own
 dedicated component design document:
@@ -221,7 +230,7 @@ dedicated component design document:
    serialization.
 3. **`cpu-profiler`** ([cpu-profiler-design.md](cpu-profiler-design.md)):
    Owns `CPUProfiler`, physical CPU cycle counters (ARM DWT / RISC-V `mcycle`),
-   SysTick monotonic nanosecond timers, stack sentinel watermarking
+   SysTick and hardware timer drivers, stack sentinel watermarking
    (`0xCDCD_CDCD`) and scoped critical section interrupt masking
    (`disable_interrupts`).
 4. **`test-suite`** ([test-suite-design.md](test-suite-design.md)):
@@ -234,7 +243,8 @@ dedicated component design document:
 
 #### 4.3. ConOps Operational Mode Allocation
 
-Serves: FR-1, FR-2, FR-3, FR-5, FR-6, FR-7, FR-8, FR-9, FR-11, FR-12, FR-13
+Serves: FR-1, FR-2, FR-3, FR-5, FR-6, FR-7, FR-8, FR-9, FR-10, FR-12, FR-13,
+FR-14
 
 The subsystem maps the six operational use cases from [ConOps.md](ConOps.md)
 across its constituent components:
@@ -243,14 +253,14 @@ across its constituent components:
 |:------------------------------|:--------------------------------------------------|:-----------------|:--------------------------------------------------------------------------------------------------------------------|
 | **§3.1 Unit Test**            | `ets-executive` + `test-suite`                    | `control-rs-ci`  | Host selects test index; server dispatches case and returns `Pass`/`Fail` verdict.                                  |
 | **§3.2 Virtual Chip**         | `ets-executive` (QEMU target)                     | `control-rs-ci`  | Headless automated runner boots QEMU, runs suites, and exits cleanly via exit trap.                                 |
-| **§3.3 Silicon Benchmarking** | `ets-executive` + `cpu-profiler`                  | `control-rs-tui` | Server measures elapsed CPU clock cycles and peak stack RAM under IRQ masking.                                      |
+| **§3.3 Silicon Benchmarking** | `ets-executive` + `cpu-profiler`                  | `control-rs-tui` | Server measures elapsed CPU clock cycles, nanosecond duration, and peak stack RAM under IRQ masking.                |
 | **§3.4 Closed-Loop HIL**      | *Deferred*                                        | *Deferred*       | Deferred to Layer 1/2+ HIL harness (`roadmap.md`); external rig harness and plant streaming outside ETS core scope. |
 | **§3.5 Data Acquisition**     | `ets-executive` +`host-comm` + peripheral drivers | `Session` + USB  | MCU samples physical sensors and streams high-rate telemetry records to host without frame loss.                    |
 | **§3.6 Hand-Tuning**          | `ets-executive` + `test-suite`                    | `control-rs-tui` | Operator adjusts parameter in TUI; server validates limits and applies mutation live without pausing loop.          |
 
 #### 4.4. Component Interface Contracts
 
-Serves: FR-1, FR-2, FR-3, FR-7, FR-8, FR-9, FR-11, FR-12, FR-13, C-1
+Serves: FR-1, FR-2, FR-3, FR-7, FR-8, FR-9, FR-10, FR-12, FR-13, FR-14, C-1
 
 To preserve modularity, the components interface strictly through public traits
 and static descriptors:
@@ -270,7 +280,8 @@ pub struct Server<'a, C: HostComms, P: CPUProfiler> {
 
 #### 4.5. Target Example & Verification Gate Architecture
 
-Serves: FR-1, FR-2, FR-3, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-13, FR-16
+Serves: FR-1, FR-2, FR-3, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-12, FR-14,
+FR-17
 
 To validate on-target runtime behavior, real-time telemetry throughput and
 timing bounds on physical silicon without requiring attached debug hardware in
@@ -312,7 +323,7 @@ bounds in §7 Table A.
 
 #### 4.6. Built-in Self-Diagnostic Suite Architecture
 
-Serves: FR-3, FR-6, FR-7, FR-8, FR-9, FR-13, FR-15
+Serves: FR-3, FR-6, FR-7, FR-8, FR-9, FR-10, FR-14, FR-16
 
 The target runtime exposes a target-agnostic built-in self-diagnostic suite
 reserved at `suite_id = 0`. The suite is partitioned behind two optional Cargo
@@ -357,26 +368,39 @@ impl<'a, C, P> Server<'a, C, P> {
 
 Executing `Command::RunExecutable { suite_id: 0, test_id: 0 }` runs `tare_noop`
 ($\delta_{\text{fn}} = 0$) through the standard dispatch and profiling bracket
-to measure baseline harness latency in CPU clock cycles ($\delta_{c,\cdot}$):
+to measure baseline harness latency in CPU clock cycles ($\Delta_{c,\cdot}$) and
+nanoseconds ($\delta_{t,\cdot}$). The two measurements are independent; neither
+is derived from the other, and reporting both lets users compare core cycle
+counts against timer nanoseconds to diagnose clock tree or timer scaling
+discrepancies in custom target implementations. The cycle read sits innermost,
+so the cycle measurement carries only its own read cost. The nanosecond read
+encloses it, so the nanosecond measurement also carries two cycle reads:
 
-$$\Delta c_{\text{tare}} = \delta_{c,\text{cyc}} + \delta_{c,\text{dispatch}}$$
+$$\Delta c_{\text{tare}} = \Delta_{c,\text{cyc}} + \Delta_{c,\text{dispatch}}$$
+
+$$\Delta t_{\text{ns,tare}} = \delta_{t,\text{ns}} + 2\,\delta_{t,\text{cyc}} + \delta_{t,\text{dispatch}}$$
+
+where $\delta_{t,\text{cyc}} = \Delta_{c,\text{cyc}} / f_{\text{core}}$. On a
+target
+without a cycle counter the $2\,\delta_{t,\text{cyc}}$ term is absent.
 
 Because `tare_noop` shares identical calling conventions, stack-painting,
 interrupt-masking and framing paths with user test cases, the host subtracts
 this baseline from measured metrics to isolate true net payload performance:
-$c_{\text{net}} = \Delta c_{\text{measured}} - \Delta c_{\text{tare}}$.
+$c_{\text{net}} = \Delta c_{\text{measured}} - \Delta c_{\text{tare}}$ and
+$t_{\text{net}} = \Delta t_{\text{measured}} - \Delta t_{\text{ns,tare}}$.
 
 ##### 4.6.2. Diagnostic Suite Manifest
 
-| Case            | Feature             | Profile    | Operational Verification                                                                                                            | Serves     |
-|:----------------|:--------------------|:-----------|:------------------------------------------------------------------------------------------------------------------------------------|:-----------|
-| `tare`          | `diagnostics`       | `Full`     | Runs `tare_noop` ($\delta_{\text{fn}} = 0$); emits `Running`, `Passed`, and baseline `MetricReport`                                 | FR-15      |
-| `spin`          | `diagnostics`       | `Full`     | Loops `spin_iters` times with interrupts masked; confirms cycle scaling linearity and counter rollover                              | FR-7, FR-9 |
-| `spin_unmasked` | `diagnostics`       | `Unmasked` | Loops `spin_iters` times with interrupts unmasked; paired with `spin` by the host session to measure ISR cycle and stack preemption | FR-7, FR-9 |
-| `recurse`       | `diagnostics`       | `Full`     | Recurses `recurse_depth` frames; confirms stack painting reports peak usage matching frame depth                                    | FR-8       |
-| `panic`         | `diagnostics-fault` | `Full`     | Controlled panic; verifies forensic location formatting in `FailureBufWriter`, test attribution, and soft reset                     | FR-3, FR-6 |
-| `exception`     | `diagnostics-fault` | `Full`     | Intentional fault trigger; verifies hardware fault trap handling and crash reporting                                                | FR-3       |
-| `hang`          | `diagnostics-fault` | `Full`     | Masked infinite loop; verifies target recovery via hardware watchdog timer                                                          | FR-6       |
+| Case            | Feature             | Profile    | Operational Verification                                                                                                            | Serves            |
+|:----------------|:--------------------|:-----------|:------------------------------------------------------------------------------------------------------------------------------------|:------------------|
+| `tare`          | `diagnostics`       | `Full`     | Runs `tare_noop` ($\delta_{\text{fn}} = 0$); emits `Running`, `Passed`, and baseline `MetricReport`                                 | FR-16             |
+| `spin`          | `diagnostics`       | `Full`     | Loops `spin_iters` times with interrupts masked; confirms cycle scaling linearity and counter rollover                              | FR-7, FR-8, FR-10 |
+| `spin_unmasked` | `diagnostics`       | `Unmasked` | Loops `spin_iters` times with interrupts unmasked; paired with `spin` by the host session to measure ISR cycle and stack preemption | FR-7, FR-8, FR-10 |
+| `recurse`       | `diagnostics`       | `Full`     | Recurses `recurse_depth` frames; confirms stack painting reports peak usage matching frame depth                                    | FR-9              |
+| `panic`         | `diagnostics-fault` | `Full`     | Controlled panic; verifies forensic location formatting in `FailureBufWriter`, test attribution, and soft reset                     | FR-3, FR-6        |
+| `exception`     | `diagnostics-fault` | `Full`     | Intentional fault trigger; verifies hardware fault trap handling and crash reporting                                                | FR-3              |
+| `hang`          | `diagnostics-fault` | `Full`     | Masked infinite loop; verifies target recovery via hardware watchdog timer                                                          | FR-6              |
 
 ##### 4.6.3. Diagnostic Settings
 
@@ -405,13 +429,13 @@ design documents:
 
 #### 4.8. Dependencies
 
-| Crate      | Features                                                                  | Justification                                                                                               |
-|:-----------|:--------------------------------------------------------------------------|:------------------------------------------------------------------------------------------------------------|
-| `serde`    | `derive` (`default-features = false`)                                     | Zero-allocation wire schema serialization ([host-comm-design.md](host-comm-design.md) §4.8).                |
-| `postcard` | `default-features = false`                                                | Varint packet payload encoding ([host-comm-design.md](host-comm-design.md) §4.8).                           |
-| `crc`      | `default-features = false`                                                | `CRC_16_IBM_SDLC` frame checksums ([host-comm-design.md](host-comm-design.md) §4.8).                        |
-| `cortex-m` | default (`#[cfg(target_arch = "arm")]`)                                   | ARM Cortex-M DWT, system reset, and interrupt masking ([cpu-profiler-design.md](cpu-profiler-design.md) §4.5). |
-| `riscv`    | default (`#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]`) | RISC-V CSR reads and interrupt masking ([cpu-profiler-design.md](cpu-profiler-design.md) §4.5).             |
+| Crate      | Features                                                                  | Justification                                                                                                             |
+|:-----------|:--------------------------------------------------------------------------|:--------------------------------------------------------------------------------------------------------------------------|
+| `serde`    | `derive` (`default-features = false`)                                     | Zero-allocation wire schema serialization ([host-comm-design.md](host-comm-design.md) §4.8).                              |
+| `postcard` | `default-features = false`                                                | Varint packet payload encoding ([host-comm-design.md](host-comm-design.md) §4.8).                                         |
+| `crc`      | `default-features = false`                                                | `CRC_16_IBM_SDLC` frame checksums ([host-comm-design.md](host-comm-design.md) §4.8).                                      |
+| `cortex-m` | default (`#[cfg(target_arch = "arm")]`)                                   | ARM Cortex-M DWT, `SysTick`, system reset, and interrupt masking ([cpu-profiler-design.md](cpu-profiler-design.md) §4.5). |
+| `riscv`    | default (`#[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]`) | RISC-V CSR reads and interrupt masking ([cpu-profiler-design.md](cpu-profiler-design.md) §4.5).                           |
 
 ---
 
@@ -469,37 +493,40 @@ design documents:
 | VC-6.2    | FR-6        | `libtest` | `control_rs_ets::server::tests::test_server_exit`, `control_rs_ets::server::tests::test_server_ok_to_reset`                      | Reset and exit commands flush telemetry before the hook; emulator exit code is 0 iff every executed case passed                                                                                            |
 | VC-7.1    | FR-7        | `link`    | `cpu-profiler#FR-1`, `ets-executive#FR-4`                                                                                        | Component cycle counter and executive profiling bracket requirements hold; FR-7 holds iff all conditions hold                                                                                              |
 | VC-7.2    | FR-7        | `libtest` | `control_rs_ets::server::tests::test_host_cpu_profile_utils`                                                                     | Cycle difference taken modulo 2^w (Table A)                                                                                                                                                                |
-| VC-7.3    | FR-7        | `gate`    | `ets-teensy4`                                                                                                                    | Diagnostic `spin` at ≥ 3 counts up to (2^w − 1) cycles, one spanning a wrap: cycles linear in iterations (R^2 ≥ 0.999) (Table A)                                                                           |
-| VC-8.1    | FR-8        | `link`    | `cpu-profiler#FR-3`, `cpu-profiler#FR-4`, `ets-executive#FR-4`                                                                   | Component stack boundary, watermark painting, and executive profiling bracket requirements hold; FR-8 holds iff all conditions hold                                                                        |
-| VC-8.2    | FR-8        | `libtest` | `control_rs_ets::profiler::tests::test_stack_paint_exhaustion_clamp`                                                             | Paint and scan touch only `[stack_end, sp]`; untouched baseline reports 0 B guard; peak resolution 4 B (Table A)                                                                                           |
-| VC-8.3    | FR-8        | `gate`    | `ets-teensy4`                                                                                                                    | Diagnostic `recurse` at ≥ 3 depths: peak matches fitted per-frame line with 0 B guard (Table A, no artificial dead-zone)                                                                                   |
-| VC-9.1    | FR-9        | `link`    | `cpu-profiler#FR-7`, `ets-executive#FR-4`                                                                                        | Component interrupt isolation and executive profiling bracket requirements hold; FR-9 holds iff all conditions hold                                                                                        |
-| VC-9.2    | FR-9        | `libtest` | `control_rs_ets::profiler::tests::test_default_profiler_methods`                                                                 | Profiled execution wraps the measured test body inside the scoped interrupt-masking bracket                                                                                                                |
-| VC-9.3    | FR-9        | `gate`    | `ets-teensy4`                                                                                                                    | Host diagnostic session runs `tare`, `spin`, and `spin_unmasked` across `spin_iters` and confirms unmasked metrics capture interrupt cycle and stack overhead while masked execution remains un-preempted  |
-| VC-10.1   | FR-10       | `link`    | `ets-executive#FR-7`, `host-comm#FR-5`                                                                                           | Component hardware identification and environment telemetry requirements hold; FR-10 holds iff all conditions hold                                                                                         |
-| VC-10.2   | FR-10       | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vector_target_info`                                                              | `TargetInfo` round-trips `protocol_version`, `board_id`, `core_clock_hz`, and `fpu_flags`                                                                                                                  |
-| VC-10.3   | FR-10       | `gate`    | `ets-teensy4`                                                                                                                    | Reported core clock equals configured clock (0 Hz error) and reported `fpu_flags` match target compilation ABI                                                                                             |
-| VC-11.1   | FR-11       | `link`    | `host-comm#FR-2`, `host-comm#NFR-3`                                                                                              | Component framed packet exchange and stream resynchronization requirements hold; FR-11 holds iff all conditions hold                                                                                       |
-| VC-11.2   | FR-11       | `libtest` | `control_rs_ets::comms::tests::test_frame_telemetry_round_trip_and_corruption`                                                   | CRC-16 detects errors up to HD ≥ 4 and bursts ≤ 16 bits over payload ≤ P; header corruption rejected by parser validation; ≤ 1 frame lost per corruption event (Table A)                                   |
-| VC-11.3   | FR-11       | `gate`    | `ets-teensy4`                                                                                                                    | Stream fixture at link rate (Table C) of 16 `f32` over USB FS CDC: 0 sequence gaps in 10^6 records; with the host stalled, drops are counted and every received frame passes CRC                           |
-| VC-12.1   | FR-12       | `link`    | `host-comm#FR-7`                                                                                                                 | Component multiplexed firmware log stream requirement holds; FR-12 holds iff this condition holds                                                                                                          |
-| VC-12.2   | FR-12       | `libtest` | `control_rs_ets::comms::tests::test_frame_reader_interleaved_log_stream_and_telemetry`                                           | A byte stream mixing log text and frames comes out as exactly that text plus exactly those frames                                                                                                          |
-| VC-13.1   | FR-13       | `link`    | `test-suite#FR-4`, `macros#FR-4`, `ets-executive#FR-5`                                                                           | Component runtime-tunable parameter, macro promotion, and executive setting mutation requirements hold; FR-13 holds iff all conditions hold                                                                |
-| VC-13.2   | FR-13       | `libtest` | `control_rs_ets::server::tests::test_server_set_setting`, `control_rs_ets::server::tests::test_server_set_setting_type_mismatch` | A valid update is visible to the next read; a type mismatch is rejected with the stored value unchanged; 0 torn reads                                                                                      |
-| VC-13.3   | FR-13       | `gate`    | `ets-teensy4`                                                                                                                    | Host diagnostic session mutates `spin_iters` and `recurse_depth`: update is confirmed by `SettingInfo` echo and subsequent `spin`/`recurse` metrics; type mismatch is rejected with stored value unchanged |
-| VC-14.1   | FR-14       | `gate`    | `build`                                                                                                                          | Host crates and procedural macros build cleanly with `std` without leaking host dependencies into target builds; FR-14 holds iff this condition holds                                                      |
-| VC-15.1   | FR-15       | `link`    | `ets-executive#FR-2`, `test-suite#FR-2`, `host-comm#FR-2`                                                                        | Component diagnostic suite discovery, descriptor, and framed protocol requirements hold; FR-15 holds iff all conditions hold                                                                               |
-| VC-15.2   | FR-15       | `libtest` | `control_rs_ets::server::tests::test_server_diagnostic_suite_enabled_indexing`                                                   | With `diagnostics` enabled, `suite_id = 0` resolves to `DIAGNOSTIC_SUITE`, user suites resolve at `1..=N`, and discovery chains `TargetInfo`, `DIAGNOSTIC_SUITE` at `0`, and user suites at `1..=N`        |
-| VC-15.3   | FR-15       | `libtest` | `control_rs_ets::server::tests::test_server_diagnostic_suite_disabled_indexing`                                                  | With `diagnostics` disabled, user suites resolve and stream discovery directly at indices `0..N` with `DIAGNOSTIC_SUITE` absent                                                                            |
-| VC-15.4   | FR-15       | `gate`    | `virtual-ets`                                                                                                                    | With `diagnostics` disabled, `DIAGNOSTIC_SUITE` is omitted from `.rodata` with 0 B Flash and 0 B static RAM overhead compared to a build without suite 0 code                                              |
-| VC-15.5   | FR-15       | `libtest` | `control_rs_ets::server::tests::test_server_diagnostic_suite_out_of_bounds`                                                      | Out-of-bounds `suite_id`, `test_id`, or `setting_id` requests transmit a `Telemetry::Log` error diagnostic frame without panicking or terminating the server command loop                                  |
+| VC-7.3    | FR-7        | `gate`    | `ets-teensy4`                                                                                                                    | Diagnostic `spin` at ≥ 3 counts up to (2^w − 1) cycles, one spanning a wrap: cycles linear in iterations (R^2 ≥ 0.999)                                                                                     |
+| VC-8.1    | FR-9        | `link`    | `cpu-profiler#FR-3`, `cpu-profiler#FR-4`, `ets-executive#FR-4`                                                                   | Component stack boundary, watermark painting, and executive profiling bracket requirements hold; FR-9 holds iff all conditions hold                                                                        |
+| VC-8.2    | FR-9        | `libtest` | `control_rs_ets::profiler::tests::test_stack_paint_exhaustion_clamp`                                                             | Paint and scan touch only `[stack_end, sp]`; untouched baseline reports 0 B guard; peak resolution 4 B (Table A)                                                                                           |
+| VC-8.3    | FR-9        | `gate`    | `ets-teensy4`                                                                                                                    | Diagnostic `recurse` at ≥ 3 depths: peak matches fitted per-frame line with 0 B guard (Table A, no artificial dead-zone)                                                                                   |
+| VC-9.1    | FR-10       | `link`    | `cpu-profiler#FR-7`, `ets-executive#FR-4`                                                                                        | Component interrupt isolation and executive profiling bracket requirements hold; FR-10 holds iff all conditions hold                                                                                       |
+| VC-9.2    | FR-10       | `libtest` | `control_rs_ets::profiler::tests::test_default_profiler_methods`                                                                 | Profiled execution wraps the measured test body inside the scoped interrupt-masking bracket                                                                                                                |
+| VC-9.3    | FR-10       | `gate`    | `ets-teensy4`                                                                                                                    | Host diagnostic session runs `tare`, `spin`, and `spin_unmasked` across `spin_iters` and confirms unmasked metrics capture interrupt cycle and stack overhead while masked execution remains un-preempted  |
+| VC-10.1   | FR-11       | `link`    | `ets-executive#FR-7`, `host-comm#FR-5`                                                                                           | Component hardware identification and environment telemetry requirements hold; FR-11 holds iff all conditions hold                                                                                         |
+| VC-10.2   | FR-11       | `libtest` | `control_rs_ets::comms::tests::test_golden_wire_vector_target_info`                                                              | `TargetInfo` round-trips `protocol_version`, `board_id`, `core_clock_hz`, and `fpu_flags`                                                                                                                  |
+| VC-10.3   | FR-11       | `gate`    | `ets-teensy4`                                                                                                                    | Reported core clock equals configured clock (0 Hz error) and reported `fpu_flags` match target compilation ABI                                                                                             |
+| VC-11.1   | FR-12       | `link`    | `host-comm#FR-2`, `host-comm#NFR-3`                                                                                              | Component framed packet exchange and stream resynchronization requirements hold; FR-12 holds iff all conditions hold                                                                                       |
+| VC-11.2   | FR-12       | `libtest` | `control_rs_ets::comms::tests::test_frame_telemetry_round_trip_and_corruption`                                                   | CRC-16 detects errors up to HD ≥ 4 and bursts ≤ 16 bits over payload ≤ P; header corruption rejected by parser validation; ≤ 1 frame lost per corruption event (Table A)                                   |
+| VC-11.3   | FR-12       | `gate`    | `ets-teensy4`                                                                                                                    | Stream fixture at link rate (Table C) of 16 `f32` over USB FS CDC: 0 sequence gaps in 10^6 records; with the host stalled, drops are counted and every received frame passes CRC                           |
+| VC-12.1   | FR-13       | `link`    | `host-comm#FR-7`                                                                                                                 | Component multiplexed firmware log stream requirement holds; FR-13 holds iff this condition holds                                                                                                          |
+| VC-12.2   | FR-13       | `libtest` | `control_rs_ets::comms::tests::test_frame_reader_interleaved_log_stream_and_telemetry`                                           | A byte stream mixing log text and frames comes out as exactly that text plus exactly those frames                                                                                                          |
+| VC-13.1   | FR-14       | `link`    | `test-suite#FR-4`, `macros#FR-4`, `ets-executive#FR-5`                                                                           | Component runtime-tunable parameter, macro promotion, and executive setting mutation requirements hold; FR-14 holds iff all conditions hold                                                                |
+| VC-13.2   | FR-14       | `libtest` | `control_rs_ets::server::tests::test_server_set_setting`, `control_rs_ets::server::tests::test_server_set_setting_type_mismatch` | A valid update is visible to the next read; a type mismatch is rejected with the stored value unchanged; 0 torn reads                                                                                      |
+| VC-13.3   | FR-14       | `gate`    | `ets-teensy4`                                                                                                                    | Host diagnostic session mutates `spin_iters` and `recurse_depth`: update is confirmed by `SettingInfo` echo and subsequent `spin`/`recurse` metrics; type mismatch is rejected with stored value unchanged |
+| VC-14.1   | FR-15       | `gate`    | `build`                                                                                                                          | Host crates and procedural macros build cleanly with `std` without leaking host dependencies into target builds; FR-15 holds iff this condition holds                                                      |
+| VC-15.1   | FR-16       | `link`    | `ets-executive#FR-2`, `test-suite#FR-2`, `host-comm#FR-2`                                                                        | Component diagnostic suite discovery, descriptor, and framed protocol requirements hold; FR-16 holds iff all conditions hold                                                                               |
+| VC-15.2   | FR-16       | `libtest` | `control_rs_ets::server::tests::test_server_diagnostic_suite_enabled_indexing`                                                   | With `diagnostics` enabled, `suite_id = 0` resolves to `DIAGNOSTIC_SUITE`, user suites resolve at `1..=N`, and discovery chains `TargetInfo`, `DIAGNOSTIC_SUITE` at `0`, and user suites at `1..=N`        |
+| VC-15.3   | FR-16       | `libtest` | `control_rs_ets::server::tests::test_server_diagnostic_suite_disabled_indexing`                                                  | With `diagnostics` disabled, user suites resolve and stream discovery directly at indices `0..N` with `DIAGNOSTIC_SUITE` absent                                                                            |
+| VC-15.4   | FR-16       | `gate`    | `virtual-ets`                                                                                                                    | With `diagnostics` disabled, `DIAGNOSTIC_SUITE` is omitted from `.rodata` with 0 B Flash and 0 B static RAM overhead compared to a build without suite 0 code                                              |
+| VC-15.5   | FR-16       | `libtest` | `control_rs_ets::server::tests::test_server_diagnostic_suite_out_of_bounds`                                                      | Out-of-bounds `suite_id`, `test_id`, or `setting_id` requests transmit a `Telemetry::Log` error diagnostic frame without panicking or terminating the server command loop                                  |
 | VC-17.1   | NFR-2       | `link`    | `test-suite#NFR-1`, `macros#NFR-1`                                                                                               | Component Flash placement requirements for suite, case, and constant descriptors hold; NFR-2 holds iff all conditions hold                                                                                 |
 | VC-17.2   | NFR-2       | `gate`    | `virtual-ets`                                                                                                                    | Suite, case and constant metadata add 0 B to `.data` and `.bss` in the post-link section map                                                                                                               |
 | VC-18.1   | C-1         | `gate`    | `build`                                                                                                                          | Target crate `control-rs-ets` compiles for ARM Cortex-M and RISC-V targets under `#![no_std]` with zero heap allocation; C-1 holds iff this condition holds                                                |
 | VC-18.2   | C-2         | `gate`    | `virtual-ets`                                                                                                                    | Zero-suite firmware: Flash ≤ 32 KB and static RAM ≤ 2 KB (Table A)                                                                                                                                         |
-| VC-19.1   | FR-16       | `libtest` | `control_rs_ets_host::gate::tests::test_gate_fails_on_missing_artifact`                                                          | Hardware CI gate fails when the target artifact file (`target/ci-artifacts/ets-teensy4.json`) is missing or unreadable; FR-16 holds iff all conditions hold                                                |
-| VC-19.2   | FR-16       | `libtest` | `control_rs_ets_host::gate::tests::test_gate_fails_on_binary_digest_mismatch`                                                    | Hardware CI gate fails when either `host_bin_sha256` or `firmware_bin_sha256` diverges from the recomputed SHA-256 digest of the compiled host runner binary or target firmware ELF                        |
-| VC-19.3   | FR-16       | `libtest` | `control_rs_ets_host::gate::tests::test_gate_fails_on_table_a_bound_violation`                                                   | Hardware CI gate fails when any recorded benchmark metric in `HardwareGateArtifact` violates its requirement bound in §7 Table A                                                                           |
+| VC-19.1   | FR-17       | `libtest` | `control_rs_ets_host::gate::tests::test_gate_fails_on_missing_artifact`                                                          | Hardware CI gate fails when the target artifact file (`target/ci-artifacts/ets-teensy4.json`) is missing or unreadable; FR-17 holds iff all conditions hold                                                |
+| VC-19.2   | FR-17       | `libtest` | `control_rs_ets_host::gate::tests::test_gate_fails_on_binary_digest_mismatch`                                                    | Hardware CI gate fails when either `host_bin_sha256` or `firmware_bin_sha256` diverges from the recomputed SHA-256 digest of the compiled host runner binary or target firmware ELF                        |
+| VC-19.3   | FR-17       | `libtest` | `control_rs_ets_host::gate::tests::test_gate_fails_on_table_a_bound_violation`                                                   | Hardware CI gate fails when any recorded benchmark metric in `HardwareGateArtifact` violates its requirement bound in §7 Table A                                                                           |
+| VC-20.1   | FR-8        | `link`    | `cpu-profiler#FR-2`, `ets-executive#FR-4`                                                                                        | Component hardware timer and executive profiling bracket requirements hold; FR-8 holds iff all conditions hold                                                                                             |
+| VC-20.2   | FR-8        | `libtest` | `control_rs_ets::server::tests::test_host_cpu_profile_utils`                                                                     | Duration resolution r in nanoseconds (Table A)                                                                                                                                                             |
+| VC-20.3   | FR-8        | `gate`    | `ets-teensy4`                                                                                                                    | Diagnostic `spin` up to maximum masked duration: duration resolution r in nanoseconds (Table A)                                                                                                            |
 
 ##### 6.1.1. Verification Gate Harness Architecture
 
@@ -509,8 +536,8 @@ and physical hardware benchmarking (`ets-teensy4`):
 
 * **Host-Driven Hardware Gate (`ets-teensy4`)**:
   Discharges timing, real-time throughput, and physical target conditions
-  (VC-1.3, VC-3.3, VC-7.3, VC-8.3, VC-9.3, VC-10.3, VC-11.3,
-  and VC-13.3). The target example implementation, binary digest
+  (VC-1.3, VC-3.3, VC-7.3, VC-8.3, VC-9.3, VC-10.3, VC-11.3, VC-13.3,
+  and VC-20.3). The target example implementation, binary digest
   fingerprinting and artifact verification contracts are specified in §4.5.
 
 * **Virtual Target Simulation (`virtual-ets`)**:
@@ -559,41 +586,39 @@ and physical hardware benchmarking (`ets-teensy4`):
 
 **Table A: Core Limits** (Owner: that component's §7)
 
-| Group           | Limit                                | Formula or value                                                                    | Class         | Owner          |
-|:----------------|:-------------------------------------|:------------------------------------------------------------------------------------|:--------------|:---------------|
-| Capacity        | Suites per firmware                  | 65,536 ids; 65,535 user suites with `diagnostics` (id 0)                            | Fixed         | executive      |
-|                 | Cases, settings, constants per suite | 65,535 (`u16` count; `0..65,535` ids)                                               | Fixed         | `test-suite`   |
-|                 | Name; description                    | ≤ 64 B; ≤ 384 B                                                                     | Derived       | `host-comm`    |
-|                 | Setting types                        | 8 primitives                                                                        | Fixed         | `test-suite`   |
-| Footprint       | Core Flash                           | ≤ 32 KB                                                                             | Chosen        | executive      |
-|                 | Core static RAM, zero suites         | ≤ 2 KB                                                                              | Chosen        | executive      |
-|                 | Suite Flash                          | $(S_{\text{suite}} + S_{\text{case}}n_c + S_{\text{set}}n_s) + S_{\text{const}}n_k$ | Derived       | `test-suite`   |
-|                 | Setting RAM                          | $\lceil (3s + 1)/a \rceil a$; $s$ without CAS                                       | Derived       | `test-suite`   |
-|                 | Metadata static RAM                  | 0 B                                                                                 | Fixed         | `test-suite`   |
-|                 | `diagnostics` feature                | 192 B descriptor Flash, 32 B RAM ($W = 4$)                                          | Derived       | lead           |
-| Measurement     | Cycle resolution                     | $1/f$                                                                               | Hardware      | `cpu-profiler` |
-|                 | Cycle range                          | $(2^w - 1)/f$                                                                       | Hardware      | `cpu-profiler` |
-|                 | Stack resolution; guard              | 4 B (`u32` sentinel); 0 B (zero-frame paint to `sp`)                                | Fixed         | `cpu-profiler` |
-| Link and timing | Payload; frame                       | $P \le 512$ B; $F = P + H \le 518$ B ($H = 6$ B header + CRC)                       | Chosen; Fixed | `host-comm`    |
-|                 | Frame time                           | $(P + H)/R$                                                                         | Derived       | `host-comm`    |
-|                 | Discovery, $N$ records               | $\le F_{\max} N / R$ ($F_{\max} = 518$ B)                                           | Derived       | `host-comm`    |
-|                 | Record rate                          | $\le R / (P + H)$                                                                   | Derived       | `host-comm`    |
-|                 | Frames lost per corruption event     | ≤ 1                                                                                 | Derived       | `host-comm`    |
+| Group           | Limit                                | Formula or value                                                                                                                                     | Class           | Owner          |
+|:----------------|:-------------------------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------|:----------------|:---------------|
+| Capacity        | Suites per firmware                  | 65,536 ids; 65,535 user suites with `diagnostics` (id 0)                                                                                             | Fixed           | executive      |
+|                 | Cases, settings, constants per suite | 65,535 (`u16` count; `0..65,535` ids)                                                                                                                | Fixed           | `test-suite`   |
+|                 | Name; description                    | ≤ 64 B; ≤ 384 B                                                                                                                                      | Derived         | `host-comm`    |
+|                 | Setting types                        | 8 primitives                                                                                                                                         | Fixed           | `test-suite`   |
+| Footprint       | Core Flash                           | ≤ 32 KB                                                                                                                                              | Chosen          | executive      |
+|                 | Core static RAM, zero suites         | ≤ 2 KB                                                                                                                                               | Chosen          | executive      |
+|                 | Suite Flash                          | $\sum^N_{i=0} \left(S_{\text{suite, i}} + \sum^J_{j=0} S_{\text{case, j}} + \sum^K_{k=0} S_{\text{set, k}} + \sum^L_{l=0} S_{\text{const,l}}\right)$ | Derived         | `test-suite`   |
+|                 | Setting RAM                          | $\lceil (3s + 1)/a \rceil a$; $s$ without CAS                                                                                                        | Derived         | `test-suite`   |
+|                 | Metadata static RAM                  | 0 B                                                                                                                                                  | Fixed           | `test-suite`   |
+|                 | `diagnostics` feature                | 192 B descriptor Flash, 32 B RAM ($W = 4$)                                                                                                           | Derived         | lead           |
+| Measurement     | Cycle resolution                     | $1/f$                                                                                                                                                | Hardware        | `cpu-profiler` |
+|                 | Cycle range                          | $(2^w - 1)/f$                                                                                                                                        | Hardware        | `cpu-profiler` |
+|                 | Duration resolution                  | $r = \max(1\ \text{ns}, 1/f_t)$                                                                                                                      | Fixed; Hardware | `cpu-profiler` |
+|                 | Maximum masked duration              | One time-base period $T_{\text{tick}}$ without interrupts ($1\ \text{ms}$ nominal)                                                                   | Hardware        | `cpu-profiler` |
+|                 | Stack resolution; guard              | 4 B (`u32` sentinel); 0 B (zero-frame paint to `sp`)                                                                                                 | Fixed           | `cpu-profiler` |
+| Link and timing | Payload; frame                       | $P \le 512$ B; $F = P + H \le 518$ B ($H = 6$ B header + CRC)                                                                                        | Chosen; Fixed   | `host-comm`    |
+|                 | Frame time                           | $(P + H)/R$                                                                                                                                          | Derived         | `host-comm`    |
+|                 | Discovery, $N$ records               | $\le F_{\max} N / R$ ($F_{\max} = 518$ B)                                                                                                            | Derived         | `host-comm`    |
+|                 | Record rate                          | $\le R / (P + H)$                                                                                                                                    | Derived         | `host-comm`    |
+|                 | Frames lost per corruption event     | ≤ 1                                                                                                                                                  | Derived         | `host-comm`    |
 
 - **Suite Flash terms** ([test-suite-design.md](test-suite-design.md) §7, word
-  size $W \in \{4, 8\}$ B, $n_c$ cases, $n_s$ settings, $n_k$ constants):
-    - $S_{\text{suite}} = 11W$: `SuiteDescriptor` ($10W$: two `&str` fat
-      pointers
-      $+ $ three slice fat pointers) $+ 1W$ section pointer (`SUITE_PTR`).
-    - $S_{\text{case}} = 6W$: `ExecDescriptor` (two `&str` fat pointers $= 4W$,
-      one `fn()` pointer $= 1W$, 1 B `Profile` $+ (W - 1)$ B alignment
-      padding $= 1W$).
-    - $S_{\text{set}} = 7W$: `Setting` (two `&str` fat pointers $= 4W$, one
-      `*const ()` data pointer $= 1W$, two `fn` pointers `get_fn`/
-      `set_fn` $= 2W$).
-    - $S_{\text{const}} = 4W + 16$: `ConstantDescriptor` (two `&str` fat
-      pointers
-      $= 4W$, 16 B `SettingValue`).
+  size $W \in \{4, 8\}$ B):
+    - $S_{\text{suite, } i} = 11W + |\text{name}_i| + |\text{desc}_i|$
+      (`SuiteDescriptor` $+ $ section pointer $+ $ `.rodata` string bytes).
+    - $S_{\text{case, } j} = 6W + |\text{name}_j| + |\text{desc}_j|$
+      (`ExecDescriptor` $+ $ `.rodata` string bytes).
+    - $S_{\text{set, } k} = 7W + |\text{name}_k| + |\text{desc}_k|$
+      (`Setting` $+ $ `.rodata` string bytes).
+    - $S_{\text{const, } l} = 4W + 16 + |\text{name}_l| + |\text{desc}_l|$
+      (`ConstantDescriptor` $+ $ `.rodata` string bytes).
 - **Setting RAM terms** ([test-suite-design.md](test-suite-design.md) §7):
   $s = \text{size\_of}::\langle T \rangle ()$, $a = \text{align\_of}::\langle T \rangle ()$;
   `TripleBuffer<T>` allocates 3 value slots ($3s$) plus a 1 B `AtomicU8` state
@@ -605,17 +630,18 @@ and physical hardware benchmarking (`ets-teensy4`):
 
 **Table B: Machines**
 
-|            Row             | Formula       |         Teensy 4.x [6] | UNO R4 Minima [8] | XIAO nRF52840 [9] | ESP32-C6 (HP core) [10] |
-|:--------------------------:|:--------------|-----------------------:|------------------:|------------------:|------------------------:|
-|            Core            |               |              Cortex-M7 |         Cortex-M4 |         Cortex-M4 |                RV32IMAC |
-|            $f$             |               |                600 MHz |            48 MHz |            64 MHz |                 160 MHz |
-|            FPU             |               |                 SP, DP |                SP |                SP |                    None |
-|        Counter, $w$        |               |       `CYCCNT`, 32 [5] |  `CYCCNT`, 32 [5] |  `CYCCNT`, 32 [5] |        `mpccr`, 32 [11] |
-|      Cycle resolution      | $1/f$         |                1.67 ns |           20.8 ns |           15.6 ns |                 6.25 ns |
-|        Cycle range         | $(2^w - 1)/f$ |                 7.16 s |            89.5 s |            67.1 s |                  26.8 s |
-|  On-chip RAM; 2 KB share   |               |             1 MB; 0.2% |       32 kB; 6.3% |      256 kB; 0.8% |            512 KB; 0.4% |
-| On-chip Flash; 32 KB share |               |               External |     256 kB; 12.5% |        1 MB; 3.1% |                External |
-|            USB             |               | HS capable; example FS |                FS |                FS |        FS (Serial/JTAG) |
+|                  Row                  | Formula                       |         Teensy 4.x [6] | UNO R4 Minima [8] | XIAO nRF52840 [9] | ESP32-C6 (HP core) [10] |
+|:-------------------------------------:|:------------------------------|-----------------------:|------------------:|------------------:|------------------------:|
+|                 Core                  |                               |              Cortex-M7 |         Cortex-M4 |         Cortex-M4 |                RV32IMAC |
+|                  $f$                  |                               |                600 MHz |            48 MHz |            64 MHz |                 160 MHz |
+|                  FPU                  |                               |                 SP, DP |                SP |                SP |                    None |
+|             Counter, $w$              |                               |       `CYCCNT`, 32 [5] |  `CYCCNT`, 32 [5] |  `CYCCNT`, 32 [5] |        `mpccr`, 32 [11] |
+|           Cycle resolution            | $1/f$                         |                1.67 ns |           20.8 ns |           15.6 ns |                 6.25 ns |
+|              Cycle range              | $(2^w - 1)/f$                 |                 7.16 s |            89.5 s |            67.1 s |                  26.8 s |
+| Duration resolution, `SysTick` at $f$ | $r = \max(1\ \text{ns}, 1/f)$ |                1.67 ns |           20.8 ns |           15.6 ns |           Per time base |
+|        On-chip RAM; 2 KB share        |                               |             1 MB; 0.2% |       32 kB; 6.3% |      256 kB; 0.8% |            512 KB; 0.4% |
+|      On-chip Flash; 32 KB share       |                               |               External |     256 kB; 12.5% |        1 MB; 3.1% |                External |
+|                  USB                  |                               | HS capable; example FS |                FS |                FS |        FS (Serial/JTAG) |
 
 ARMv6-M: no `CYCCNT`, so cycles are reported absent, and `TripleBuffer<T>`
 falls back to one slot. QEMU: footprint and capacity rows apply; timing rows
@@ -623,11 +649,11 @@ do not. ESP32-S3 (Xtensa) is outside C-1.
 
 **Table C: Links**
 
-| Link                       |  $R$ (B/s) | 518-B frame | 256-record discovery | 82-B records/s | Basis                   |
-|:---------------------------|-----------:|------------:|---------------------:|---------------:|:------------------------|
-| UART 115,200 8N1           |     11,520 |     45.0 ms |               11.5 s |            140 | 10 bits per byte [11]   |
-| USB FS bulk, 64-B packets  |  1,216,000 |     0.43 ms |              0.109 s |         14,829 | USB 2.0 Table 5-9 [7]   |
-| USB HS bulk, 512-B packets | 53,248,000 |      9.7 µs |               2.5 ms |        649,365 | USB 2.0 Table 5-10 [7]  |
+| Link                       |  $R$ (B/s) | 518-B frame | 256-record discovery | 82-B records/s | Basis                  |
+|:---------------------------|-----------:|------------:|---------------------:|---------------:|:-----------------------|
+| UART 115,200 8N1           |     11,520 |     45.0 ms |               11.5 s |            140 | 10 bits per byte [11]  |
+| USB FS bulk, 64-B packets  |  1,216,000 |     0.43 ms |              0.109 s |         14,829 | USB 2.0 Table 5-9 [7]  |
+| USB HS bulk, 512-B packets | 53,248,000 |      9.7 µs |               2.5 ms |        649,365 | USB 2.0 Table 5-10 [7] |
 
 Bus ceilings; host stacks lower them. Measured rates replace them later. The
 82-B frame carries 16 `f32`.
@@ -649,21 +675,22 @@ Bus ceilings; host stacks lower them. Measured rates replace them later. The
 
 | Phase                                 | Delivers                                                                           | Requirements                                                  | Effort | Status   |
 |:--------------------------------------|:-----------------------------------------------------------------------------------|:--------------------------------------------------------------|:-------|:---------|
-| 1. Test Discovery & Suite Model       | Test suite data model (`test-suite`) and procedural macros (`macros`) in `ETS-1`   | FR-4, FR-14, NFR-2, C-1                                       | 5 days | Complete |
-| 2. CPU Profiling & Measurement        | Hardware performance profiling and stack watermarking (`cpu-profiler`) in `ETS-1`  | FR-7, FR-8, FR-9, C-1                                         | 3 days | Complete |
-| 3. Host Communications & Framing      | Packet-framed transport and Postcard serialization (`host-comm`) in `ETS-1`        | FR-10, FR-11, FR-12, C-1                                      | 3 days | Complete |
-| 4. ETS Executive & Execution Platform | Persistent command loop, dispatch, lifecycle tracking (`ets-executive`) in `ETS-1` | FR-1, FR-2, FR-3, FR-5, FR-6, FR-12, FR-13, FR-15, FR-16, C-2 | 4 days | Complete |
+| 1. Test Discovery & Suite Model       | Test suite data model (`test-suite`) and procedural macros (`macros`) in `ETS-1`   | FR-4, FR-15, NFR-2, C-1                                       | 5 days | Complete |
+| 2. CPU Profiling & Measurement        | Hardware performance profiling and stack watermarking (`cpu-profiler`) in `ETS-1`  | FR-7, FR-8, FR-9, FR-10, C-1                                  | 3 days | Complete |
+| 3. Host Communications & Framing      | Packet-framed transport and Postcard serialization (`host-comm`) in `ETS-1`        | FR-11, FR-12, FR-13, C-1                                      | 3 days | Complete |
+| 4. ETS Executive & Execution Platform | Persistent command loop, dispatch, lifecycle tracking (`ets-executive`) in `ETS-1` | FR-1, FR-2, FR-3, FR-5, FR-6, FR-13, FR-14, FR-16, FR-17, C-2 | 4 days | Complete |
 
 ---
 
 ### 10. Revision History
 
-| Revision | Date              | Author                       | Description                                                                                                                                                                                                                                           |
-|:---------|:------------------|:-----------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 1.0      | August 29, 2026   | @MitchellDScott              | Embedded Test Server: linker-section discovery, CRC-16 `postcard` framing and the `control-rs-ets` crate.                                                                                                                                             |
-| 2.0      | November 8, 2026  | @MitchellDScott, Antigravity | Lead architecture coordinating ETS-1, ETS-2, and ETS-3; aligned high-level link conditions, phased development plan, and pure Platform data struct. Affects FR-7.                                                                                     |
-| 2.1      | November 15, 2026 | @MitchellDScott, Antigravity | Derive product requirements from ConOps scenarios and verify each through component links and integration tests. Affects C-1, C-2, C-3, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-12, FR-13, FR-14, FR-15, NFR-1, NFR-2. |
-| 3.0 | November 21, 2026 | @MitchellDScott, Antigravity | Align cycle profiling, tare baseline, target-agnostic diagnostic suite, and host diagnostic session. Affects FR-7, FR-8, FR-9, FR-10, FR-11, FR-12, FR-15, FR-16, NFR-1. |
+| Revision | Date              | Author                                     | Description                                                                                                                                                                                                                                           |
+|:---------|:------------------|:-------------------------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 1.0      | August 29, 2026   | @MitchellDScott                            | Embedded Test Server: linker-section discovery, CRC-16 `postcard` framing and the `control-rs-ets` crate.                                                                                                                                             |
+| 2.0      | November 8, 2026  | @MitchellDScott, Antigravity               | Lead architecture coordinating ETS-1, ETS-2, and ETS-3; aligned high-level link conditions, phased development plan, and pure Platform data struct. Affects FR-7.                                                                                     |
+| 2.1      | November 15, 2026 | @MitchellDScott, Antigravity               | Derive product requirements from ConOps scenarios and verify each through component links and integration tests. Affects C-1, C-2, C-3, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, FR-8, FR-9, FR-10, FR-11, FR-12, FR-13, FR-14, FR-15, NFR-1, NFR-2. |
+| 3.0      | November 21, 2026 | @MitchellDScott, Antigravity               | Align cycle profiling, tare baseline, target-agnostic diagnostic suite, and host diagnostic session. Affects FR-7, FR-8, FR-9, FR-10, FR-11, FR-12, FR-15, FR-16, NFR-1.                                                                              |
+| 4.0 | November 24, 2026 | Gemini 4 Argon (Medium), Claude Sonnet 5.5 | Restore duration measurement, align Suite Flash summation, wrap HostComms in FramedComms, split FR-7, and reorder tare measurement overhead. |
 
 ---
 
@@ -694,11 +721,12 @@ Accessed: Aug. 7, 2026.
 Accessed: Oct. 13, 2026.
 
 [6] NXP Semiconductors, "i.MX RT1060 Processor Reference Manual," Rev. 3, Jul.
-2021. [Online].
-Available: https://www.nxp.com/docs/en/reference-manual/IMXRT1060RM.pdf.
-Accessed: Oct. 13, 2026.
 
-[7] Compaq, Hewlett-Packard, Intel, Lucent, Microsoft, NEC, and Philips,
+2021. [Online].
+      Available: https://www.nxp.com/docs/en/reference-manual/IMXRT1060RM.pdf.
+      Accessed: Oct. 13, 2026.
+
+[7] Compaq, Hewlett-Packard, Intel, Lucent, Microsoft, NEC and Philips,
 "Universal Serial Bus Specification," USB Implementers Forum, Revision 2.0,
 Apr. 2000. [Online].
 Available: https://www.usb.org/document-library/usb-20-specification. Accessed:
@@ -715,10 +743,11 @@ Available: https://infocenter.nordicsemi.com/pdf/nRF52840_PS_v1.5.pdf.
 Accessed: Nov. 18, 2026.
 
 [10] Espressif Systems, "ESP32-C6 Series Datasheet," Espressif Systems, v1.6,
+
 2026. [Online].
-Available:
-https://www.espressif.com/sites/default/files/documentation/esp32-c6_datasheet_en.pdf.
-Accessed: Nov. 18, 2026.
+      Available:
+      https://www.espressif.com/sites/default/files/documentation/esp32-c6_datasheet_en.pdf.
+      Accessed: Nov. 18, 2026.
 
 [11] Espressif Systems, "ESP32-C6 Technical Reference Manual," Espressif
 Systems, Version 1.2, 2026. [Online].

@@ -9,9 +9,9 @@
 ### 1. Introduction
 
 This document specifies the target-side test executive and execution engine
-component of the ETS. It defines: the interactive command loop, test case
-dispatch, the test execution lifecycle state machine, atomic execution context
-tracking for fault attribution, zero-allocation panic interception and dynamic
+for the ETS. It defines: a master cyclic interactive loop, test case dispatch,
+the test execution lifecycle state machine, atomic execution context tracking
+for fault attribution, zero-allocation panic interception and dynamic
 parameter mutation.
 
 ---
@@ -35,7 +35,7 @@ parameter mutation.
   `Passed`, `Failed`) for every executed case.
 - **FR-4 - Target Profiling & Resource Measurement**: The executive profiling
   bracket shall dispatch execution based on the case's profile arm: measuring
-  elapsed CPU clock cycles and peak
+  elapsed CPU clock cycles, execution duration in nanoseconds and peak
   stack memory consumption under critical section isolation for `Profile::Full`,
   under unmasked interrupts for `Profile::Unmasked`, and executing bare `f()`
   without metric collection for `Profile::Off`. When metrics are measured, they
@@ -63,8 +63,9 @@ parameter mutation.
   the suite dispatch abstraction must introduce minimal latency (bounded to
   fewer than 20 clock cycles on target architectures) so as not to distort
   micro-benchmark timings.
-- **NFR-2 - Monotonic Telemetry Time-stamping**: Diagnostic error logs must
-  report timestamps with nanosecond resolution from monotonic platform clocks.
+- **NFR-2 - Nanosecond Telemetry Timestamp Precision**: Diagnostic error logs
+  and execution metrics must report timestamps and durations with nanosecond
+  resolution from platform hardware timers.
 - **NFR-3 - Timing-Critical Zero-Allocation Logging**: The executive logging,
   state transition, metric reporting, and discovery streaming paths must format
   and transmit telemetry without invoking dynamic allocation or expensive
@@ -133,13 +134,19 @@ generic over communications transport `C` and CPU profiling utilities `P`:
 pub type ServerResult<E> = Result<(), E>;
 
 pub struct Context<C, P> {
-    pub comms: C,
+    pub comms: FramedComms<C>,
     pub cpu_utils: P,
     pub board_info: BoardInfo,
 }
 
-impl<C, P> Context<C, P> {
-    pub const fn new(comms: C, cpu_utils: P, board_info: BoardInfo) -> Self;
+impl<C: HostComms, P> Context<C, P> {
+    pub const fn new(comms: C, cpu_utils: P, board_info: BoardInfo) -> Self {
+        Self {
+            comms: FramedComms::new(comms),
+            cpu_utils,
+            board_info,
+        }
+    }
 }
 
 pub struct Server<'a, C, P> {
@@ -159,10 +166,11 @@ impl<'a, C: HostComms, P: CPUProfiler> Server<'a, C, P> {
 
 The context fields provide:
 
-- `C: HostComms`: Bidirectional host link providing non-blocking command
-  polling, telemetry framing and flushing
-  ([host-comm-design.md](host-comm-design.md)).
-- `P: CPUProfiler`: Cycle counting, monotonic nanosecond clock samples, stack
+- `comms: FramedComms<C>`: Wraps the user's `C: HostComms` byte-stream driver to
+  provide non-blocking command frame reassembly (`poll_command`), telemetry
+  packet framing (`send_telemetry`) and transport flushing (`flush`)
+  ([host-comm-design.md](host-comm-design.md) §4.1).
+- `P: CPUProfiler`: Cycle counting, hardware timer nanosecond samples, stack
   pointer queries, stack painting, scoped interrupt masking
   (`disable_interrupts`),
   permanent interrupt disabling and target lifecycle hooks (`reset`, `exit`)
@@ -215,7 +223,7 @@ Discovery (`stream_discovery`) chains `Telemetry::TargetInfo` (populated from
 and `Telemetry::SettingInfo(SettingInfo { ... })` for every active suite
 ([test-suite-design.md](test-suite-design.md) §4.1,
 [host-comm-design.md](host-comm-design.md) §4.2), terminating with
-`Telemetry::DiscoveryComplete`. An out-of-bounds suite, test, or setting index
+`Telemetry::DiscoveryComplete`. An out-of-bounds suite, test or setting index
 transmits a `Telemetry::Log` diagnostic frame to the host without panicking or
 terminating the server loop.
 
@@ -301,6 +309,7 @@ self .context
 suite_id,
 test_id,
 cycles: m.cycles,
+time_ns: m.time_ns,
 stack_peak: m.stack_peak,
 })) ?;
 }
@@ -321,12 +330,12 @@ sequenceDiagram
         Server ->> + Prof: run_profiled(test_fn) [disable_interrupts, paint, run_clock, scan]
         Prof ->> + Test: Invoke test_fn()
         Test -->> - Prof: Return
-        Prof -->> - Server: TestMetrics { cycles, stack_peak }
+        Prof -->> - Server: TestMetrics { cycles, time_ns, stack_peak }
     else Profile::Unmasked
         Server ->> + Prof: run_profiled_unmasked(test_fn) [paint, run_clock, scan]
         Prof ->> + Test: Invoke test_fn()
         Test -->> - Prof: Return
-        Prof -->> - Server: TestMetrics { cycles, stack_peak }
+        Prof -->> - Server: TestMetrics { cycles, time_ns, stack_peak }
     else Profile::Off
         Server ->> + Test: Invoke test_fn()
         Test -->> - Server: Return
@@ -334,7 +343,7 @@ sequenceDiagram
     Server ->> Ind: set_idle(), set_idle() [δ_ctx_idle]
     Server ->> Host: Telemetry::TestStateChange (TestState::Passed) [δ_tx_pass]
     opt If metrics present (Full or Unmasked)
-        Server ->> Host: Telemetry::MetricReport { cycles, stack_peak } [δ_tx_metric]
+        Server ->> Host: Telemetry::MetricReport { cycles, time_ns, stack_peak } [δ_tx_metric]
     end
     Server ->> Host: flush()
 ```
@@ -348,19 +357,22 @@ arms.
    `CURRENT_TEST.set_active(t)`, $\delta_{\text{ctx,set}}$).
 3. Dispatches case execution to the profiler:
     - `Profile::Full`: masks interrupts, paints stack, samples clock before and
-      after `test_fn()`, scans stack peak, and restores interrupts.
+      after `test_fn()`, scans stack peak and restores interrupts.
     - `Profile::Unmasked`: paints stack, leaves interrupts active, samples clock
-      before and after `test_fn()`, and scans stack peak (including ISR
+      before and after `test_fn()`and scans stack peak (including ISR
       execution time and stack frames).
     - `Profile::Off`: executes `test_fn()` directly with no stack painting,
-      clock sampling, or metric calculation.
+      clock sampling or metric calculation.
 4. Clears indicators (`set_idle()`, $\delta_{\text{ctx,idle}}$).
 5. Transmits `TestState::Passed` ($\delta_{\text{tx,pass}}$) for all completing
    cases.
 6. For `Full` and `Unmasked`, transmits `Telemetry::MetricReport`
    ($\delta_{\text{tx,metric}}$); for `Off`, metric transmission is omitted.
 7. Tare baseline: both measured arms run the identical machine code inside
-   `run_clock` between cycle samples, preserving a single tare calibration case.
+   `run_clock` with `get_cycles()` innermost and `get_nanos()` outermost,
+   preserving a single tare calibration case and allowing users to compare cycle
+   counts against timer nanoseconds to diagnose target clock or timer
+   implementations.
 
 #### 4.4. Atomic Execution Context Tracking and Fault Attribution
 
@@ -568,9 +580,9 @@ and adds no third-party crates beyond those declared in
 | VC-2.3    | FR-2        | `libtest` | `control_rs_ets::server::tests::test_server_discovery`                                     | Discovery command streams target info, suites, executables, and settings                                                                                                                                                                                                                 |
 | VC-3.1    | FR-3        | `libtest` | `control_rs_ets::server::tests::test_server_run_test`                                      | Test execution emits `Running` and `Passed` lifecycle transitions; FR-3 holds iff both conditions hold                                                                                                                                                                                   |
 | VC-3.2    | FR-3        | `libtest` | `control_rs_ets::server::tests::test_index_indicator`                                      | Thread-safe atomic indicators track active suite and test indices and reset to idle                                                                                                                                                                                                      |
-| VC-4.1    | FR-4        | `libtest` | `control_rs_ets::server::tests::profiling_reports_elapsed_cycles_and_stack_peak`           | Execution bracket reports non-zero elapsed cycles and stack peak; FR-4 holds iff all conditions hold                                                                                                                                                                                     |
+| VC-4.1    | FR-4        | `libtest` | `control_rs_ets::server::tests::profiling_reports_elapsed_cycles_and_nanoseconds`          | Execution bracket reports non-zero elapsed cycles, nanosecond duration, and stack peak; FR-4 holds iff all conditions hold                                                                                                                                                               |
 | VC-4.2    | FR-4        | `libtest` | `control_rs_ets::server::tests::test_server_metric_report_flush_error`                     | Metric report transmission flushes telemetry frames to host transport                                                                                                                                                                                                                    |
-| VC-4.3    | FR-4        | `libtest` | `control_rs_ets::server::tests::test_host_cpu_profile_utils`                               | Profiler execution bracket exercises cycle and stack measurement hooks                                                                                                                                                                                                                   |
+| VC-4.3    | FR-4        | `libtest` | `control_rs_ets::server::tests::test_host_cpu_profile_utils`                               | Profiler execution bracket exercises cycle and duration measurement hooks                                                                                                                                                                                                                |
 | VC-4.4    | FR-4        | `libtest` | `control_rs_ets::server::tests::test_server_profile_arms`                                  | 3-row table-driven test verifying executive dispatch across `Full`, `Unmasked`, and `Off`: `Full` runs with masked interrupts and sends MetricReport; `Unmasked` runs with unmasked interrupts and sends MetricReport; `Off` runs bare and sends no MetricReport while emitting `Passed` |
 | VC-5.1    | FR-5        | `libtest` | `control_rs_ets::server::tests::test_server_set_setting`                                   | Valid setting mutation updates parameter value and echoes state; FR-5 holds iff both conditions hold                                                                                                                                                                                     |
 | VC-5.2    | FR-5        | `libtest` | `control_rs_ets::server::tests::test_server_set_setting_type_mismatch`                     | Incompatible value type is rejected with error without mutating state                                                                                                                                                                                                                    |
@@ -584,7 +596,7 @@ and adds no third-party crates beyond those declared in
 | VC-7.2    | FR-7        | `libtest` | `control_rs_ets::server::tests::test_server_ok_to_reset`                                   | Cooperative reset command triggers target reset sequence                                                                                                                                                                                                                                 |
 | VC-7.3    | FR-7        | `libtest` | `control_rs_ets::server::tests::test_server_exit`                                          | Exit routine closes communications before invoking target exit hook                                                                                                                                                                                                                      |
 | VC-10.1   | NFR-1       | `libtest` | `control_rs_ets::server::tests::test_server_run_test`                                      | Indirect case dispatch via function pointer introduces low latency                                                                                                                                                                                                                       |
-| VC-10.2   | NFR-2       | `libtest` | `control_rs_ets::server::tests::log_timestamps_are_in_nanoseconds`                         | Diagnostic error logs derive timestamps from monotonic platform clocks                                                                                                                                                                                                                   |
+| VC-10.2   | NFR-2       | `libtest` | `control_rs_ets::server::tests::log_timestamps_are_in_nanoseconds`                         | Diagnostic error logs and execution metrics derive timestamps and durations with nanosecond resolution                                                                                                                                                                                   |
 | VC-10.3   | NFR-3       | `libtest` | `control_rs_ets::util::tests::the_buffer_writer_fills_its_buffer_exactly_and_refuses_more` | Formatting and logging operate with zero dynamic heap allocations on hot path                                                                                                                                                                                                            |
 | VC-26.1   | C-1         | `gate`    | `build`                                                                                    | `control-rs-ets` compiles cleanly for bare-metal targets under `#![no_std]`                                                                                                                                                                                                              |
 | VC-26.2   | C-2         | `libtest` | `control_rs_ets::tests::test_flash_descriptor_sizes`                                       | Descriptors and runtime state structures reside within bounded memory footprints                                                                                                                                                                                                         |
@@ -624,8 +636,8 @@ and adds no third-party crates beyond those declared in
 
 - **Footprint budget**: 12 KB executive + 20 KB buffer/profiler/comms fits
   within 32 KB Flash; static RAM stays within 2 KB at zero suites.
-- **Nanosecond precision**: All telemetry timestamps are reported in integer
-  nanoseconds (`timestamp_ns`).
+- **Nanosecond precision**: All telemetry timestamps and durations are reported
+  in integer nanoseconds (`timestamp_ns`, `time_ns`).
 
 *All executive routines operate on statically allocated memory with zero dynamic
 heap allocation.*
@@ -652,33 +664,38 @@ heap allocation.*
 
 ### 10. Revision History
 
-| Revision | Date              | Author          | Description                                                                                                                                                                 |
-|:---------|:------------------|:----------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 1.0      | November 10, 2026 | @MitchellDScott | Initial component design doc extracted from lead subsystem architecture.                                                                                                    |
-| 2.0      | November 20, 2026 | Antigravity     | Rename Platform to BoardInfo, align Telemetry and crash handlers, and add IEEE references. Affects C-1, C-2, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, NFR-1, NFR-2, NFR-3. |
-| 3.0      | November 21, 2026 | Antigravity     | Order interrupt masking outside stack painting in Profile::Full, drop time_ns from MetricReport, and prune arbitrary §7 guard rails. Affects NFR-2.                         |
+| Revision | Date              | Author                               | Description                                                                                                                                                                 |
+|:---------|:------------------|:-------------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 1.0      | November 10, 2026 | @MitchellDScott                      | Initial component design doc extracted from lead subsystem architecture.                                                                                                    |
+| 2.0      | November 20, 2026 | Antigravity                          | Rename Platform to BoardInfo, align Telemetry and crash handlers, and add IEEE references. Affects C-1, C-2, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, NFR-1, NFR-2, NFR-3. |
+| 3.0 | November 24, 2026 | Antigravity, Gemini 4 Argon (Medium) | Wrap HostComms in FramedComms<C>, order interrupt masking outside stack painting, and align hardware timer terminology. Affects NFR-2. |
 
 ---
 
 ## References
 
 [1] The Rust Project, "Traits: Dyn compatibility," *The Rust Reference*,
+
 2026. [Online].
-Available: https://doc.rust-lang.org/reference/items/traits.html. Accessed: Oct.
-12, 2026.
+      Available: https://doc.rust-lang.org/reference/items/traits.html.
+      Accessed: Oct.
+      12, 2026.
 
 [2] Rust Project, "Module core::sync::atomic," *The Rust Core Library*,
+
 2026. [Online].
-Available: https://doc.rust-lang.org/core/sync/atomic/index.html. Accessed: Oct.
-12, 2026.
+      Available: https://doc.rust-lang.org/core/sync/atomic/index.html.
+      Accessed: Oct.
+      12, 2026.
 
 [3] The Rust Project, "#[panic_handler]," *The Rustonomicon*, 2026. [Online].
 Available: https://doc.rust-lang.org/nomicon/panic-handler.html. Accessed: Oct.
 12, 2026.
 
 [4] Rust Embedded Working Group Cortex-M team, *cortex-m-rt* (Version 0.7.7),
+
 2026. [Online]. Available: https://docs.rs/cortex-m-rt/0.7.7/cortex_m_rt/.
-Accessed: Oct. 12, 2026.
+      Accessed: Oct. 12, 2026.
 
 [5] embedded-hal, *embedded-hal::watchdog* (Version 0.2.7), 2026. [Online].
 Available: https://pigweed.googlesource.com/third_party/rust_crates/+/HEAD/crates/vendor/embedded-hal-0.2.7/src/watchdog.rs.

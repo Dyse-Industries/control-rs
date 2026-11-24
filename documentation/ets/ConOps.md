@@ -98,7 +98,7 @@ flowchart LR
     subgraph MCU ["Physical Microcontroller (Device Under Test)"]
         S1["1. Bracket Entry<br/>Mask Interrupts & Paint Stack"]
         S2[["2. Test Execution<br/>Run on Target Silicon Core"]]
-        S3["3. Bracket Exit<br/>Sample Cycles & Peak Stack"]
+        S3["3. Bracket Exit<br/>Sample Cycles, SysTick & Peak Stack"]
         S1 --> S2 --> S3
     end
 

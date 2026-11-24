@@ -290,6 +290,6 @@ fn setup() -> Context<TeensyComms, CortexMProfiler> {
         reader: FrameReader::new(),
         configured: false,
     };
-    let cpu_utils = CortexMProfiler::new();
+    let cpu_utils = CortexMProfiler::new(board::ARM_FREQUENCY, &MILLISECONDS);
     Context::new(comms, cpu_utils)
 }
