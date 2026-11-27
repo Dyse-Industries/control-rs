@@ -2,7 +2,7 @@
 
 ![Date Badge](https://img.shields.io/badge/Date-August_29,_2026-blue)
 ![Author Badge](https://img.shields.io/badge/Author-@MitchellDScott-blueviolet)
-![Design Status Badge](https://img.shields.io/badge/Design%20Status-Draft-orange)
+![Design Status Badge](https://img.shields.io/badge/Design%20Status-Ready-brightgreen)
 
 ---
 
@@ -609,8 +609,7 @@ zero dynamic heap allocation.*
 |:---------|:------------------|:-------------------------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | 1.0      | August 29, 2026   | @MitchellDScott                      | `HostComms` transport trait, telemetry framing and the `serial2` host transport.                                                                                   |
 | 2.0      | November 8, 2026  | @MitchellDScott                      | Requirement traceability matrix, PROTOCOL_VERSION and TargetInfo wire contract, and golden wire vectors. Affects C-2, FR-2, FR-3, FR-6, FR-9, NFR-1, NFR-2, NFR-3. |
-| 3.0      | November 20, 2026 | Antigravity                          | Link discovery record schemas to test-suite, add ConstantInfo, and remove target-side ASCII formatting. Affects FR-7.                                              |
-| 4.0 | November 21, 2026 | Antigravity, Gemini 4 Argon (Medium) | Define HostComms as a byte-stream trait paired with FramedComms<C> and partition target contract from host session primitives. Affects NFR-1. |
+| 3.0 | November 27, 2026 | @MitchellDScott, Antigravity, Gemini 4 Argon (Medium), Gemini 4 Argon (High) | Link discovery schemas to test-suite, add ConstantInfo, pair HostComms with FramedComms<C>, and partition target and host primitives. Affects FR-7, NFR-1. |
 
 ---
 
