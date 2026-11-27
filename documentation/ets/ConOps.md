@@ -1,6 +1,17 @@
 # Concept of Operations (ConOps): Embedded Test Server (ETS)
 ---
 
+> "Software speed now hinges on early alignment of silicon and system
+> architecture. OEMs are not just deciding what to build, but how to build
+> it." [1]
+
+The Embedded Test Server (ETS) aligns control-system design with target silicon
+from early algorithm development through hardware qualification, executing the
+same `#![no_std]` test, benchmark, and telemetry workflows across host unit
+tests, pre-silicon instruction-set emulation, and physical microcontrollers.
+
+---
+
 ## 1. System Topology
 
 ```mermaid
@@ -195,4 +206,15 @@ flowchart LR
 
 *Figure 3.6: Live Parameter Tuning - In-situ controller calibration and gain
 adjustment during active vehicle field commissioning.*
+
+---
+
+## References
+
+[1] Synopsys, Inc., "Navigating Software-Defined Vehicle Development:
+Accelerate Automotive Innovation with Silicon to System Design Solutions,"
+Synopsys, Inc., 2025. [Online]. Available:
+https://www.synopsys.com/resources/navigating-software-defined-vehicle-development/thank-you.html.
+Accessed: Nov. 26, 2026.
+
 

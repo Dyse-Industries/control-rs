@@ -205,12 +205,7 @@ impl<C: HostComms, P: crate::profiler::CPUProfiler> Context<C, P> {
             unsafe { self.cpu_utils.read_stack_peak(sp) }
         });
 
-        let mask = match self.cpu_utils.counter_width() {
-            0 => 0,
-            w if w >= 64 => u64::MAX,
-            w => (1u64 << w).wrapping_sub(1),
-        };
-        let elapsed_cycles = (end_cycles.wrapping_sub(start_cycles)) & mask;
+        let elapsed_cycles = end_cycles.saturating_sub(start_cycles);
         let elapsed_time_ns = end_time_ns.saturating_sub(start_time_ns);
 
         TestMetrics {

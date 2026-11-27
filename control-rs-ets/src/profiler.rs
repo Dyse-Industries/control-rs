@@ -60,23 +60,21 @@ pub struct TestMetrics {
 pub trait CPUProfiler {
     /// Whether this profiler has a cycle-accurate hardware clock.
     /// Returns false on architectures lacking DWT or cycle counters (for example, ARMv6-M).
+    #[inline(always)]
     fn has_clock(&self) -> bool {
         true
     }
 
-    /// Bit width $w$ of the hardware cycle counter (`32` for DWT/`mpccr`, `64` for RISC-V `mcycle`, `0` when absent).
-    fn counter_width(&self) -> u8 {
-        if self.has_clock() { 64 } else { 0 }
-    }
-
     /// Board identifier reported in `Telemetry::TargetInfo`; `0` when the
     /// profiler does not know the board.
+    #[inline(always)]
     fn board_id(&self) -> u16 {
         0
     }
 
     /// Core clock frequency in hertz reported in `Telemetry::TargetInfo`;
     /// `0` when unknown.
+    #[inline(always)]
     fn core_clock_hz(&self) -> u32 {
         0
     }
@@ -95,6 +93,7 @@ pub trait CPUProfiler {
     ///
     /// # Returns
     /// * `R` - The value returned by the execution closure.
+    #[inline(always)]
     fn disable_interrupts<F, R>(&self, f: F) -> R
     where
         F: FnOnce() -> R,
@@ -106,6 +105,7 @@ pub trait CPUProfiler {
     ///
     /// This is typically called during a panic or a critical failure condition to halt all regular
     /// target activity and prevent interrupts from interfering with failure telemetry transmission.
+    #[inline(always)]
     fn disable_interrupts_permanently(&self) {}
 
     /// Exits the application/environment using target-specific mechanisms.
@@ -237,7 +237,7 @@ pub trait CPUProfiler {
     /// * The stack bounds returned by `get_stack_end()` remain valid.
     /// * Stack contents are unchanged by reading.
     /// * The painted memory is not corrupted or overwritten by other unrelated operations in the meantime.
-    #[inline(never)] // Crucial for predictable stack frame analysis
+    #[inline(always)]
     unsafe fn read_stack_peak(&self, sp: usize) -> u32 {
         let stack_end_ptr = self.get_stack_end();
         if sp <= stack_end_ptr {
@@ -276,39 +276,36 @@ pub trait CPUProfiler {
         loop {}
     }
 
-    /// Runs a test function and returns elapsed `(cycles, nanoseconds)`, with cycles masked to the counter width.
-    #[inline(never)]
+    /// Runs a test function and returns elapsed `(cycles, nanoseconds)`.
+    #[inline(always)]
     fn run_clock(&self, f: fn()) -> (u64, u64) {
-        let c0 = self.get_cycles();
         let t0 = self.get_nanos();
+        let c0 = self.get_cycles();
         f();
-        let t1 = self.get_nanos();
         let c1 = self.get_cycles();
-        let mask = match self.counter_width() {
-            0 => 0,
-            w if w >= 64 => u64::MAX,
-            w => (1u64 << w).wrapping_sub(1),
-        };
-        ((c1.wrapping_sub(c0)) & mask, t1.saturating_sub(t0))
+        let t1 = self.get_nanos();
+        (c1.saturating_sub(c0), t1.saturating_sub(t0))
     }
 
     /// Executes a closure inside a stack-painted bracket, returning the closure result and peak stack usage in bytes.
+    #[inline(never)]
     fn run_stack<F, R>(&self, f: F) -> (R, u32)
     where
         F: FnOnce() -> R,
     {
         let sp = self.get_sp();
-        // SAFETY: paint_stack enforces safety margins to protect active stack frames.
+        // SAFETY: paint_stack writes sentinels strictly below active sp with zero stack frame.
         unsafe {
             self.paint_stack(sp);
         }
         let res = f();
-        // SAFETY: read_stack_peak queries relative to the same sp reference point.
+        // SAFETY: read_stack_peak queries relative to the same sp reference point without pushing a frame.
         let peak = unsafe { self.read_stack_peak(sp) };
         (res, peak)
     }
 
     /// Runs a test function within an interrupt-isolated and stack-painted bracket, returning `TestMetrics`.
+    #[inline(always)]
     fn run_profiled(&self, f: fn()) -> TestMetrics {
         let ((cycles, time_ns), stack_peak) =
             self.disable_interrupts(|| self.run_stack(|| self.run_clock(f)));
@@ -320,6 +317,7 @@ pub trait CPUProfiler {
     }
 
     /// Runs a test function within a stack-painted bracket with interrupts unmasked, returning `TestMetrics`.
+    #[inline(always)]
     fn run_profiled_unmasked(&self, f: fn()) -> TestMetrics {
         let ((cycles, time_ns), stack_peak) =
             self.run_stack(|| self.run_clock(f));
@@ -345,24 +343,30 @@ pub struct SysTickReading {
 }
 
 impl CPUProfiler for HostCPUProfiler {
+    #[inline(always)]
     fn get_cycles(&self) -> u64 {
         0
     }
 
+    #[inline(always)]
     fn get_nanos(&self) -> u64 {
         0
     }
 
+    #[inline(always)]
     fn get_sp(&self) -> usize {
         0
     }
 
+    #[inline(always)]
     fn get_stack_end(&self) -> usize {
         0
     }
 
+    #[inline(always)]
     unsafe fn paint_stack(&self, _sp: usize) {}
 
+    #[inline(always)]
     unsafe fn read_stack_peak(&self, _sp: usize) -> u32 {
         0
     }
@@ -402,18 +406,17 @@ impl CortexMProfiler {
 
 #[cfg(target_arch = "arm")]
 impl CPUProfiler for CortexMProfiler {
+    #[inline(always)]
     fn has_clock(&self) -> bool {
         cfg!(target_has_atomic = "ptr")
     }
 
-    fn counter_width(&self) -> u8 {
-        if self.has_clock() { 32 } else { 0 }
-    }
-
+    #[inline(always)]
     fn core_clock_hz(&self) -> u32 {
         self.clock_frequency
     }
 
+    #[inline(always)]
     fn disable_interrupts<F, R>(&self, f: F) -> R
     where
         F: FnOnce() -> R,
@@ -421,10 +424,12 @@ impl CPUProfiler for CortexMProfiler {
         cortex_m::interrupt::free(|_| f())
     }
 
+    #[inline(always)]
     fn disable_interrupts_permanently(&self) {
         cortex_m::interrupt::disable();
     }
 
+    #[inline(always)]
     fn get_cycles(&self) -> u64 {
         #[cfg(target_has_atomic = "ptr")]
         {
@@ -436,6 +441,7 @@ impl CPUProfiler for CortexMProfiler {
         }
     }
 
+    #[inline(always)]
     fn get_nanos(&self) -> u64 {
         let reload =
             self.clock_frequency.saturating_div(1000).saturating_sub(1);
@@ -468,6 +474,7 @@ impl CPUProfiler for CortexMProfiler {
         ms.saturating_mul(1_000_000)
     }
 
+    #[inline(always)]
     fn get_sp(&self) -> usize {
         let sp: usize;
         // SAFETY: Reading the active stack pointer `sp` using inline assembly does not write to
@@ -479,6 +486,7 @@ impl CPUProfiler for CortexMProfiler {
         sp
     }
 
+    #[inline(always)]
     fn get_stack_end(&self) -> usize {
         // SAFETY: The external static variable `_stack_end` is provided by the linker script (generated by
         // `build.rs` as the limit of the FLASH/RAM boundaries). It is safe to take the address of this
@@ -499,8 +507,6 @@ impl CPUProfiler for CortexMProfiler {
         if sp <= stack_end {
             return;
         }
-        let sentinel: u32 = 0xCDCD_CDCD;
-        let ptr = stack_end;
         // Zero-frame stack painting:
         // CRITICAL: Uses `options(nostack)` and scratch registers so that no stack frame
         // is pushed below `sp`. Memory from `stack_end` up to `sp` is painted with sentinels.
@@ -513,9 +519,9 @@ impl CPUProfiler for CortexMProfiler {
                 "adds {ptr}, {ptr}, #4",
                 "b 2b",
                 "3:",
-                ptr = inout(reg) ptr => _,
+                ptr = inout(reg) stack_end => _,
                 sp = in(reg) sp,
-                sentinel = in(reg) sentinel,
+                sentinel = in(reg) 0xCDCD_CDCDu32,
                 options(nostack),
             );
         }
@@ -548,14 +554,12 @@ impl RiscvProfiler {
 
 #[cfg(any(target_arch = "riscv32", target_arch = "riscv64"))]
 impl CPUProfiler for RiscvProfiler {
-    fn counter_width(&self) -> u8 {
-        64
-    }
-
+    #[inline(always)]
     fn core_clock_hz(&self) -> u32 {
         self.clock_frequency
     }
 
+    #[inline(always)]
     fn disable_interrupts<F, R>(&self, f: F) -> R
     where
         F: FnOnce() -> R,
@@ -574,6 +578,7 @@ impl CPUProfiler for RiscvProfiler {
         res
     }
 
+    #[inline(always)]
     fn disable_interrupts_permanently(&self) {
         // SAFETY: Disabling global interrupts permanently is safe and ensures that no ISR executes
         // during panic/failure recovery.
@@ -582,6 +587,7 @@ impl CPUProfiler for RiscvProfiler {
         }
     }
 
+    #[inline(always)]
     fn get_cycles(&self) -> u64 {
         #[cfg(target_arch = "riscv32")]
         {
@@ -593,6 +599,7 @@ impl CPUProfiler for RiscvProfiler {
         }
     }
 
+    #[inline(always)]
     fn get_nanos(&self) -> u64 {
         #[cfg(target_arch = "riscv32")]
         let ticks = riscv::register::time::read64();
@@ -603,6 +610,7 @@ impl CPUProfiler for RiscvProfiler {
             / (self.clock_frequency as u64)
     }
 
+    #[inline(always)]
     fn get_sp(&self) -> usize {
         let sp: usize;
         // SAFETY: Reading the active stack pointer `sp` using inline assembly does not write to
@@ -614,6 +622,7 @@ impl CPUProfiler for RiscvProfiler {
         sp
     }
 
+    #[inline(always)]
     fn get_stack_end(&self) -> usize {
         // SAFETY: The external symbol `_profiler_stack_start` is provided by the RISC-V linker
         // configuration. It is safe to take the address of this static symbol to perform pointer arithmetic
@@ -630,8 +639,6 @@ impl CPUProfiler for RiscvProfiler {
         if sp <= stack_end {
             return;
         }
-        let sentinel: u32 = 0xCDCD_CDCD;
-        let ptr = stack_end;
         // Zero-frame stack painting:
         // CRITICAL: Uses `options(nostack)` and scratch registers so that no stack frame
         // is pushed below `sp`. Memory from `stack_end` up to `sp` is painted with sentinels.
@@ -643,9 +650,9 @@ impl CPUProfiler for RiscvProfiler {
                 "addi {ptr}, {ptr}, 4",
                 "j 2b",
                 "3:",
-                ptr = inout(reg) ptr => _,
+                ptr = inout(reg) stack_end => _,
                 sp = in(reg) sp,
-                sentinel = in(reg) sentinel,
+                sentinel = in(reg) 0xCDCD_CDCDu32,
                 options(nostack),
             );
         }
@@ -671,6 +678,7 @@ const fn fpu_flags_from(
 /// Calculates wall-clock nanoseconds from a `SysTick` reading and millisecond ticks,
 /// reconciling pending counter rollovers.
 #[must_use]
+#[inline(always)]
 pub fn calculate_systick_nanos(
     ms: u64,
     reading: SysTickReading,
@@ -705,7 +713,6 @@ mod tests {
         nanos: [u64; 2],
         read_idx: core::cell::Cell<usize>,
         nanos_idx: core::cell::Cell<usize>,
-        width: u8,
     }
 
     impl TestProfiler {
@@ -735,21 +742,17 @@ mod tests {
     }
 
     impl ModuloTestProfiler {
-        fn new(readings: [u64; 2], nanos: [u64; 2], width: u8) -> Self {
+        fn new(readings: [u64; 2], nanos: [u64; 2]) -> Self {
             Self {
                 readings,
                 nanos,
                 read_idx: core::cell::Cell::new(0),
                 nanos_idx: core::cell::Cell::new(0),
-                width,
             }
         }
     }
 
     impl CPUProfiler for ModuloTestProfiler {
-        fn counter_width(&self) -> u8 {
-            self.width
-        }
         fn get_cycles(&self) -> u64 {
             let idx = self.read_idx.get();
             self.read_idx.set(idx.wrapping_add(1));
@@ -991,37 +994,8 @@ mod tests {
     }
 
     #[test]
-    fn test_run_clock_counter_width_modulo_wrap() {
-        // 32-bit counter wrapping across 0xFFFF_FFF0 to 0x0000_0010 (delta = 32 cycles)
-        let p32 = ModuloTestProfiler::new(
-            [0xFFFF_FFF0, 0x0000_0010],
-            [1_000, 1_500],
-            32,
-        );
-        let (elapsed32, nanos32) = p32.run_clock(|| {});
-        assert_eq!(elapsed32, 32);
-        assert_eq!(nanos32, 500);
-
-        // 64-bit counter wrapping across u64::MAX - 9 to 10 (delta = 20 cycles)
-        let p64 = ModuloTestProfiler::new(
-            [u64::MAX.wrapping_sub(9), 10],
-            [2_000, 2_800],
-            64,
-        );
-        let (elapsed64, nanos64) = p64.run_clock(|| {});
-        assert_eq!(elapsed64, 20);
-        assert_eq!(nanos64, 800);
-
-        // 0-width (no hardware clock) returns 0 cycles, still reports elapsed nanoseconds
-        let p0 = ModuloTestProfiler::new([100, 200], [5_000, 6_200], 0);
-        let (elapsed0, nanos0) = p0.run_clock(|| {});
-        assert_eq!(elapsed0, 0);
-        assert_eq!(nanos0, 1_200);
-    }
-
-    #[test]
     fn test_run_profiled_composition() {
-        let p = ModuloTestProfiler::new([1000, 1500], [10_000, 15_000], 32);
+        let p = ModuloTestProfiler::new([1000, 1500], [10_000, 15_000]);
         let metrics = p.run_profiled(|| {});
         assert_eq!(metrics.cycles, 500);
         assert_eq!(metrics.time_ns, 5_000);
@@ -1030,7 +1004,7 @@ mod tests {
 
     #[test]
     fn test_run_profiled_unmasked_composition() {
-        let p = ModuloTestProfiler::new([2000, 2800], [20_000, 28_000], 32);
+        let p = ModuloTestProfiler::new([2000, 2800], [20_000, 28_000]);
         let metrics = p.run_profiled_unmasked(|| {});
         assert_eq!(metrics.cycles, 800);
         assert_eq!(metrics.time_ns, 8_000);

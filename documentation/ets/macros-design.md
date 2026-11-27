@@ -2,7 +2,7 @@
 
 ![Date Badge](https://img.shields.io/badge/Date-August_29,_2026-blue)
 ![Author Badge](https://img.shields.io/badge/Author-@MitchellDScott-blueviolet)
-![Design Status Badge](https://img.shields.io/badge/Design%20Status-Draft-orange)
+![Design Status Badge](https://img.shields.io/badge/Design%20Status-Ready-brightgreen)
 
 ### 1. Introduction
 
@@ -12,8 +12,8 @@ macros provide a compile-time solution by automatically analyzing source code
 and generating the underlying test registry metadata and target runtime hooks.
 
 This design document establishes the architecture for `control-rs-macros`, a
-procedural macro library containing `#[ets_suite]`, `#[ets_setup]`,
-`ets_entrypoint!`, `ets_panic!`, and `ets_exception!`. `#[ets_suite]` enables
+procedural macro library containing `#[ets_suite]` and `#[ets_setup]`.
+`#[ets_suite]` enables
 developers to declare ETS tests, compile-time constants, and configurable parameters directly in their
 modules with zero boilerplate. Rather than requiring explicit per-item marker
 attributes on every declaration, `#[ets_suite]` operates under an
@@ -24,9 +24,8 @@ promoting primitive `static` items into lock-free triple-buffer settings. It
 generates all registration hooks, wraps descriptors into a static `SuiteDescriptor`,
 and places its pointer in a custom linker section,
 permitting automated discovery without a centralized registry. `#[ets_setup]`
-(an attribute procedural macro) and its companion function-like procedural macros
-(`ets_entrypoint!`, `ets_panic!`, `ets_exception!`) generate the bare-metal `main`
-entrypoint, wire the server context, and register panic and hardware fault handlers.
+generates the bare-metal `main`
+entrypoint, wires the server context, and registers panic and hardware fault handlers.
 
 ---
 
@@ -48,7 +47,7 @@ entrypoint, wire the server context, and register panic and hardware fault handl
   primitive types (`bool`, `u8`, `u16`, `u32`, `u64`, `i8`, `i32`, `f32`), rewriting them into
   `TripleBuffer<T>` statics registered in the suite's `settings` slice via `Setting::new` descriptors
   while passing non-primitive statics through unchanged.
-- **FR-5 - Target Entrypoint and Fault Handler Generation (`#[ets_setup]`, `ets_entrypoint!`, `ets_panic!`, `ets_exception!`)**: The macro crate must provide `#[ets_setup]` and its companion macros (`ets_entrypoint!`, `ets_panic!`, `ets_exception!`) to generate the bare-metal `main` entrypoint, bind the `ETS_SERVER` atomic pointer, and register panic and hardware exception handlers that route diagnostics through `control-rs-ets::util`.
+- **FR-5 - Target Entrypoint and Fault Handler Generation (`#[ets_setup]`)**: The macro crate must provide the `#[ets_setup]` attribute macro to generate the bare-metal `main` entrypoint, bind the `ETS_SERVER` atomic pointer, and register panic and hardware exception handlers that route diagnostics through `control-rs-ets::util`.
 - **FR-6 - Ignored Module Functions**: The macro excludes functions with a leading underscore
   or parameters from test case generation, allowing internal helper functions within the module.
 - **FR-7 - Compile Error Reporting**: Invalid syntax, non-inline modules, invalid `#[ets_setup]` signatures, and unrecognized `#[ets_profile(...)]` arguments produce
@@ -73,7 +72,7 @@ entrypoint, wire the server context, and register panic and hardware fault handl
 
 - **C-1 - Strict `#![no_std]` and Zero Runtime Allocation**: Code emitted by the
   macros compiles on bare-metal targets without standard library or dynamic heap allocator support.
-- **C-2 - Target Architecture Independence**: `#[ets_suite]` emits target-agnostic Rust code, while `ets_entrypoint!` and `ets_exception!` emit conditional bare-metal entry and trap bindings for ARM Cortex-M and RISC-V.
+- **C-2 - Target Architecture Independence**: `#[ets_suite]` emits target-agnostic Rust code, while `#[ets_setup]` emits conditional bare-metal entry and trap bindings for ARM Cortex-M and RISC-V.
 
 ---
 
@@ -181,16 +180,16 @@ attribute is unsafe because it "allows users to place data and code into
 sections of memory not expecting them" [3], which is why the macro never
 chooses a section name or element type of its own.
 
-#### 4.3. Target Entrypoint and Fault Handler Procedural Macros (`#[ets_setup]`, `ets_entrypoint!`, `ets_panic!`, `ets_exception!`)
+#### 4.3. Target Entrypoint and Fault Handler Generation (`#[ets_setup]`)
 
 Serves: FR-5, FR-7, NFR-3, C-1, C-2
 
-To eliminate target startup and trap boilerplate on bare-metal builds (`#[cfg(target_os = "none")]`), `control-rs-macros` provides four procedural macros interfacing with [ets-executive-design.md](ets-executive-design.md) §4.1 and §4.5:
+To eliminate target startup and trap boilerplate on bare-metal builds (`#[cfg(target_os = "none")]`), `#[ets_setup]` is an attribute procedural macro applied to a hardware initialization function returning `control_rs_ets::server::Context<C, P>` (for example, `fn setup() -> Context<MyComms, CortexMProfiler>`), interfacing with [ets-executive-design.md](ets-executive-design.md) §4.1 and §4.5:
 
-1. **`#[ets_setup]`**: An attribute procedural macro applied to a hardware initialization function returning `control_rs_ets::server::Context<C, P>` (for example, `fn setup() -> Context<MyComms, CortexMProfiler>`). The macro extracts the transport type `C` and profiler type `P` from the return type, emits `static ETS_SERVER: core::sync::atomic::AtomicPtr<Server<'static, C, P>> = AtomicPtr::new(core::ptr::null_mut());`, and invokes `ets_entrypoint!(setup_fn)`, `ets_panic!()`, and `ets_exception!()`. If the annotated function does not return `Context<C, P>`, the macro emits a spanned `compile_error!`.
-2. **`ets_entrypoint!(setup_fn)`**: A function-like procedural macro generating the bare-metal `main() -> !` entrypoint (`#[cortex_m_rt::entry]` on ARM, `#[riscv_rt::entry]` on RISC-V). At startup, `main` declares the linker section boundary symbols `__ets_test_suites_start` and `__ets_test_suites_end`, reconstructs the suite slice via `control_rs_ets::util::get_suites` ([test-suite-design.md](test-suite-design.md) §4.3), calls `setup_fn()`, instantiates `Server::new(ctx, suites)`, stores `&mut server` into `ETS_SERVER` with `Ordering::Release`, executes `server.run()`, and terminates via `server.exit()`.
-3. **`ets_panic!()`**: A function-like procedural macro generating the bare-metal `#[panic_handler] fn panic(info: &core::panic::PanicInfo) -> !`. It formats the panic message into a 128-byte stack buffer using `control_rs_ets::util::FailureBufWriter`, loads the `ETS_SERVER` pointer with `Ordering::Acquire`, and delegates to `control_rs_ets::util::handle_failure` to transmit the failure frame and reset or halt the target.
-4. **`ets_exception!()`**: A function-like procedural macro generating bare-metal hardware fault handlers: `#[cortex_m_rt::exception] unsafe fn HardFault(ef: &cortex_m_rt::ExceptionFrame) -> !` on ARM (formatting `pc` and `lr` into a 128-byte stack buffer) and `#[unsafe(no_mangle)] unsafe fn ExceptionHandler(trap_frame: &mut riscv_rt::TrapFrame) -> !` on RISC-V (reading `mcause` and `mepc` CSRs into a 128-byte stack buffer). Both handlers load `ETS_SERVER` with `Ordering::Acquire` and delegate to `control_rs_ets::util::handle_exception`.
+1. **Context Extraction and Server Pointer**: Extracts the transport type `C` and profiler type `P` from the return type and emits `static ETS_SERVER: core::sync::atomic::AtomicPtr<Server<'static, C, P>> = AtomicPtr::new(core::ptr::null_mut());`. If the annotated function does not return `Context<C, P>`, the macro emits a spanned `compile_error!`.
+2. **Entrypoint (`main`)**: Generates the bare-metal `main() -> !` entrypoint (`#[cortex_m_rt::entry]` on ARM, `#[riscv_rt::entry]` on RISC-V). At startup, `main` declares the linker section boundary symbols `__ets_test_suites_start` and `__ets_test_suites_end`, reconstructs the suite slice via `control_rs_ets::util::get_suites` ([test-suite-design.md](test-suite-design.md) §4.3), calls the annotated setup function, instantiates `Server::new(ctx, suites)`, stores `&mut server` into `ETS_SERVER` with `Ordering::Release`, executes `server.run()`, and terminates via `server.exit()`.
+3. **Panic Handler (`#[panic_handler]`)**: Generates the bare-metal `#[panic_handler] fn panic(info: &core::panic::PanicInfo) -> !`. It formats the panic message into a 128-byte stack buffer using `control_rs_ets::util::FailureBufWriter`, loads the `ETS_SERVER` pointer with `Ordering::Acquire`, and delegates to `control_rs_ets::util::handle_failure` to transmit the failure frame and reset or halt the target.
+4. **Hardware Exception Handlers**: Generates bare-metal hardware fault handlers: `#[cortex_m_rt::exception] unsafe fn HardFault(ef: &cortex_m_rt::ExceptionFrame) -> !` on ARM (formatting `pc` and `lr` into a 128-byte stack buffer) and `#[unsafe(no_mangle)] unsafe fn ExceptionHandler(trap_frame: &mut riscv_rt::TrapFrame) -> !` on RISC-V (reading `mcause` and `mepc` CSRs into a 128-byte stack buffer). Both handlers load `ETS_SERVER` with `Ordering::Acquire` and delegate to `control_rs_ets::util::handle_exception`.
 
 #### 4.4. Error Handling
 
@@ -199,7 +198,6 @@ To eliminate target startup and trap boilerplate on bare-metal builds (`#[cfg(ta
   - Non-inline module declarations on `#[ets_suite]` (`mod foo;`).
   - Unrecognized arguments passed to `#[ets_profile(...)]` (outside `unmasked` or `off`).
   - `#[ets_setup]` applied to a function whose return type is not `Context<C, P>`.
-  - Non-identifier token streams passed to `ets_entrypoint!`.
 
 #### 4.5. Dependencies
 
@@ -238,7 +236,7 @@ To eliminate target startup and trap boilerplate on bare-metal builds (`#[cfg(ta
 | VC-3.1    | FR-3        | `libtest` | `control_rs_macros::tests::process_const_descriptor_matches_supported_types`                                          | Module `const` items of supported primitive types are converted to `ConstantDescriptor` entries in the constants slice; FR-3 holds iff this condition holds |
 | VC-4.1    | FR-4        | `libtest` | `control_rs_macros::tests::process_static_setting_rewrites_supported_types`                                           | Module `static` items of supported primitive types are rewritten into `TripleBuffer` statics and registered as `Setting` entries; FR-4 holds iff both conditions hold |
 | VC-4.2    | FR-4        | `libtest` | `control_rs_macros::tests::qualified_self_types_are_not_settings`, `control_rs_macros::tests::atomic_wrapper_names_cover_supported_types` | Non-setting types pass through unchanged without false setting registration |
-| VC-5.1    | FR-5        | `libtest` | `control_rs_macros::tests::ets_setup_and_helper_macros_expand`, `control_rs_macros::tests::extract_context_generics_parses_context_path` | `#[ets_setup]`, `ets_entrypoint!`, `ets_panic!`, and `ets_exception!` extract `Context<C, P>` generics and emit bare-metal entrypoint, panic, and exception handlers; FR-5 holds iff this condition holds |
+| VC-5.1    | FR-5        | `libtest` | `control_rs_macros::tests::ets_setup_and_helper_macros_expand`, `control_rs_macros::tests::extract_context_generics_parses_context_path` | `#[ets_setup]` extracts `Context<C, P>` generics and emits the bare-metal entrypoint, panic, and exception handlers; FR-5 holds iff this condition holds |
 | VC-6.1    | FR-6        | `libtest` | `control_rs_macros::tests::process_test_fn_skips_parameterized_helpers`                                                | Functions prefixed with an underscore or taking parameters are excluded from test case registration; FR-6 holds iff this condition holds |
 | VC-7.1    | FR-7        | `libtest` | `control_rs_macros::tests::ets_suite_impl_expands_inline_module_and_rejects_external`, `control_rs_macros::tests::ets_setup_and_helper_macros_expand` | Invalid syntax, non-inline module declarations, invalid `#[ets_setup]` signatures, and unrecognized `#[ets_profile]` arguments produce `compile_error!` tokens pointing to the offending code; FR-7 holds iff this condition holds |
 | VC-8.1    | FR-8        | `libtest` | `control_rs_macros::tests::duplicate_const_names_in_separate_suites_compile`                                         | Separate `#[ets_suite]` modules with identical constant identifiers compile with distinct descriptors and no symbol collision; FR-8 holds iff this condition holds |
@@ -302,7 +300,7 @@ To eliminate target startup and trap boilerplate on bare-metal builds (`#[cfg(ta
 |:---------|:-------------------|:----------------|:-----------------------------------------------------------------------------------------|
 | 1.0      | August 29, 2026    | @MitchellDScott | Test registration and discovery macros; linker-section codegen and span diagnostics.     |
 | 2.0 | November 8, 2026 | @MitchellDScott, Claude Opus 5.5, Antigravity | Requirement traceability matrix, #[ets_suite] static setting promotion, ExecDescriptor codegen, #[ets_setup]/ets_entrypoint!/ets_panic!/ets_exception! target macros, and spanned diagnostics. Affects C-2, FR-2, FR-3, FR-4, FR-5, FR-7, FR-8. |
-| 3.0 | November 20, 2026 | Antigravity | Link descriptor schemas to test-suite, align fault buffer sizes, and add error and dependency sections. Affects FR-3, FR-7, FR-8, FR-9, NFR-1. |
+| 3.0 | November 24, 2026 | @MitchellDScott, Antigravity, Gemini 4 Argon (High) | Link descriptor schemas, align fault buffers, fold target handlers into #[ets_setup], and add error and dependency sections. Affects C-2, FR-3, FR-5, FR-7, FR-8, FR-9, NFR-1. |
 
 ---
 
