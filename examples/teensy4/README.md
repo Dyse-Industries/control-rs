@@ -1,7 +1,8 @@
 # `teensy4`
 
-Embedded Test Server firmware for Teensy 4.0 over native USB. Exposes a PID
-gain-tuning suite whose settings the host TUI or CI runner reads and writes.
+Embedded Test Server firmware for Teensy 4.1 over native USB. Exposes a PID
+gain-tuning suite and the built-in `__ets_diagnostics` suite whose settings and
+test cases the host diagnostic session reads and writes.
 [Design](../../documentation/ets/embedded-test-server-design.md) · [Examples](../README.md) · [Workspace](../../README.md)
 
 ---
@@ -80,10 +81,10 @@ rust-objcopy -O ihex target/thumbv7em-none-eabihf/release/teensy4 teensy4.hex
 
 ### 3. Flash to Teensy
 
-Press the program button on the Teensy 4 board and run:
+Press the program button on the Teensy 4.1 board and run:
 
 ```bash
-teensy_loader_cli -w -v --mcu=TEENSY40 teensy4.hex
+teensy_loader_cli -w -v --mcu=TEENSY41 teensy4.hex
 ```
 
 The status LED on Pin 13 will light up, indicating that the USB ETS is

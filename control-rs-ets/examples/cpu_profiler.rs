@@ -4,11 +4,11 @@
 //!
 //! 1. `CPUProfiler` trait: abstract interface for target performance metrics
 //!    (clock cycles, elapsed wall-clock duration, stack pointer and boundaries,
-//!    and interrupt isolation).
+//!    and masked/unmasked profiling composition).
 //! 2. Stack painting and high-watermark inspection: sentinel word painting
 //!    (`0xCDCD_CDCD`) and linear scan for peak stack depth without external probes.
 
-use control_rs_ets::profiler::{CPUProfiler, HostCPUProfiler};
+use control_rs_ets::profiler::{CPUProfiler, MockProfiler};
 
 /// Target stack buffer for simulating stack painting and inspection.
 struct SimulatedStack {
@@ -27,6 +27,8 @@ impl SimulatedStack {
 }
 
 impl CPUProfiler for SimulatedProfiler<'_> {
+    type Cycles = u64;
+
     fn get_cycles(&self) -> u64 {
         0
     }
@@ -36,12 +38,10 @@ impl CPUProfiler for SimulatedProfiler<'_> {
     }
 
     fn get_sp(&self) -> usize {
-        // Active stack pointer near the top of the buffer (index 96 of 128)
         core::ptr::addr_of!(self.stack.memory[96]) as usize
     }
 
     fn get_stack_end(&self) -> usize {
-        // Bottom boundary of the stack buffer (index 0)
         core::ptr::addr_of!(self.stack.memory[0]) as usize
     }
 }
@@ -49,14 +49,14 @@ impl CPUProfiler for SimulatedProfiler<'_> {
 fn main() {
     println!("=== control-rs: CPU Profiler Example ===");
 
-    demonstrate_host_profiler();
+    demonstrate_mock_profiler();
     demonstrate_stack_painting();
 }
 
-/// Demonstrates default `HostCPUProfiler` capabilities.
-fn demonstrate_host_profiler() {
-    println!("\n--- 1. HostCPUProfiler Default Hooks ---");
-    let profiler = HostCPUProfiler;
+/// Demonstrates default `MockProfiler` capabilities.
+fn demonstrate_mock_profiler() {
+    println!("\n--- 1. MockProfiler Default Hooks ---");
+    let profiler = MockProfiler;
     println!("  has_clock()    : {}", profiler.has_clock());
     println!("  get_cycles()   : {}", profiler.get_cycles());
     println!("  get_nanos()    : {} ns", profiler.get_nanos());
@@ -75,7 +75,7 @@ fn demonstrate_stack_painting() {
     println!("  Stack Boundary End: {stack_end:#010x}");
     println!("  Active Stack Top  : {sp:#010x}");
 
-    // 1. Paint unused stack memory with sentinel word 0xCDCD_CDCD
+    // SAFETY: `sp` and `stack_end` bound `stack_storage.memory` on the local stack.
     unsafe {
         profiler.paint_stack(sp);
     }
@@ -83,13 +83,12 @@ fn demonstrate_stack_painting() {
         "  Unused stack memory painted with sentinel bytes (0xCDCD_CDCD)."
     );
 
-    // 2. Measure initial baseline peak (relative to SP: 0 bytes baseline when untouched)
+    // SAFETY: `sp` and `stack_end` bound `stack_storage.memory` on the local stack.
     let initial_peak = unsafe { profiler.read_stack_peak(sp) };
     println!("  Initial Baseline Stack Peak: {initial_peak} bytes");
 
-    // 3. Simulate deep function call chain consuming stack space
-    // Corrupt sentinel words starting at index 50 (displacing 46 words below index 96)
     profiler.stack.memory[50] = 0x1234_5678;
+    // SAFETY: `sp` and `stack_end` bound `stack_storage.memory` on the local stack.
     let measured_peak = unsafe { profiler.read_stack_peak(sp) };
     println!("  Simulated Call Frame Displacement Peak: {measured_peak} bytes");
 }

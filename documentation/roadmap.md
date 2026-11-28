@@ -129,13 +129,14 @@ The authoritative lead design document for the target-side runtime is
     - Scope: Suites, macros, profiler backends (Cortex-M and RISC-V), ETS executive
       context/dispatch, `HostComms` wire framing, and isolated component examples
 - [ ] **ETS-2**: Target Executive, Host Session & Frontends (`control-rs-ets`,
-  `control-rs-ets-host`, `control-rs-ci`)
+  `control-rs-ets-host`, `control-rs-tui`, `control-rs-ci`)
     - Branch: `mdsdev/ets-3-target-server` (combining ETS-3, ETS-4, and ETS-5; base: `main` after ETS-1)
     - Design: `adr/0002-single-job-executive-for-ets-and-hil.md`,
       `ets/ets-executive-design.md`, `ets/ets-host-design.md`
-    - Scope: Single-job target executive, simplified host `Session<L>` with hardcoded
-      transport choices, headless runner, and terminal dashboard directly driving `Session`;
-      integration examples covering ConOps scenarios in QEMU and mock targets
+    - Scope: Single-job target executive with hardware watchdog integration,
+      host `Session<L>` abstraction with transport drivers, headless runner, and
+      terminal user interface (TUI) dashboard driving `Session`; integration
+      examples covering ConOps scenarios in QEMU and mock targets
 - [ ] **ETS-3**: Hardware Showcase Board Examples (`examples/teensy4`,
   `examples/xiao_nrf52840`, `examples/esp32c6`)
     - Branch: `mdsdev/ets-6-board-examples` (base: `main` after ETS-2)
