@@ -1,4 +1,5 @@
 # Concept of Operations (ConOps): Embedded Test Server (ETS)
+
 ---
 
 > "Software speed now hinges on early alignment of silicon and system
@@ -43,11 +44,11 @@ flowchart LR
 
 ## 2. Stakeholders
 
-| Stakeholder | Role & Operational Need |
-|:------------|:------------------------|
-| **Control Systems Engineer** | Verifies numerical realization, benchmarks execution timing on target silicon, streams plant telemetry, and tunes controller parameters live. |
-| **Embedded Firmware Engineer** | Integrates `#![no_std]` test suites across target architectures, isolates hardware faults, and validates stack and Flash memory envelopes. |
-| **Automated CI / Verification Runner** | Executes headless target test suites under instruction-set emulation (QEMU) and on attached hardware rigs with deterministic verdicts. |
+| Stakeholder                            | Role & Operational Need                                                                                                                       |
+|:---------------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------|
+| **Control Systems Engineer**           | Verifies numerical realization, benchmarks execution timing on target silicon, streams plant telemetry, and tunes controller parameters live. |
+| **Embedded Firmware Engineer**         | Integrates `#![no_std]` test suites across target architectures, isolates hardware faults, and validates stack and Flash memory envelopes.    |
+| **Automated CI / Verification Runner** | Executes headless target test suites under instruction-set emulation (QEMU) and on attached hardware rigs with deterministic verdicts.        |
 
 ---
 
@@ -191,7 +192,7 @@ for system identification and physical plant characterization.*
 
 ```mermaid
 flowchart LR
-    HOST["Host Client (control-rs-tui)<br/>Live Gain Mutation"]
+    HOST["Host client<br/>Live Gain Mutation"]
 
     subgraph MCU ["Running Controller Target"]
         V["1. Validate Bounds<br/>Verify Type & Limit Invariants"]

@@ -1,16 +1,20 @@
-//! Target-to-Host communication protocol and traits.
+//! Target-to-Host communication protocol, framing, and transport traits.
 //!
 //! # Description
 //!
-//! This module defines the framing reader, serialization utilities and target-to-host messaging traits
-//! used to exchange ETS test suite information, run tests, report performance metrics and handle telemetry logs.
-//! The transport layer uses a robust packet framing scheme with CRC-16-IBM-SDLC checksum protection.
+//! This module defines the raw byte-stream `HostComms` trait, the `FramedComms`
+//! framing adapter, `FrameReader` and `FrameEncoder`, and the shared
+//! `Command` and `Telemetry` wire schemas protected by `CRC_16_IBM_SDLC`.
 //!
 //! # Core Concepts
 //!
-//! - **`HostComms` Trait**: Target-agnostic interface that serial-comms or USB-comms handlers implement.
-//! - **Framed Reader**: `FrameReader` parses incoming stream bytes statefully into verified frame slices.
-//! - **Command/Telemetry Enums**: Defines the protocol message schemas for control instructions and test reporting.
+//! - **`HostComms` Trait**: Hardware-agnostic non-blocking byte-stream trait
+//!   (`read`, `write`, `flush`) implemented by target peripheral drivers.
+//! - **`FramedComms<C>`**: Target-side framing adapter that wraps `C: HostComms`
+//!   to decode `Command` packets and encode `Telemetry` packets without dynamic
+//!   allocation.
+//! - **`FrameReader` & `FrameEncoder`**: Stateful byte-stream packet recovery
+//!   with `sync + 1` rescanning and zero-allocation packet framing.
 //!
 //! # Usage
 //!
@@ -21,7 +25,7 @@
 //! assert!(reader.is_idle());
 //!
 //! let mut buf = [0u8; 128];
-//! let size = frame_telemetry(&Telemetry::DiscoveryComplete, &mut buf).unwrap();
+//! let size = frame_telemetry(&Telemetry::DiscoveryComplete, &mut buf)?;
 //!
 //! let mut decoded = false;
 //! for &b in &buf[..size] {
@@ -31,20 +35,21 @@
 //!     }
 //! }
 //! assert!(decoded);
+//! # Ok::<(), postcard::Error>(())
 //! ```
 //!
 //! # Features
 //!
-//! - **Checksum Verification**: Integrates CRC-16 to check frame data integrity automatically.
+//! - **Checksum Verification & Resynchronization**: Verifies payloads with
+//!   `CRC_16_IBM_SDLC` and rescans buffered bytes from `sync + 1` on corruption.
 //!
 //! # Limitations
 //!
-//! - **Max Payload Size**: Individual payload lengths are limited to 512 bytes.
-//!
-//! > L. L. Peterson and B. S. Davie, "2.3 Framing," in Computer Networks: A Systems Approach, 2024.
-//! >   \[Online\]. Available: <https://book.systemsapproach.org/>. [Accessed: June 27, 2026].
+//! - **Max Payload Size**: Individual serialized payloads are bounded to
+//!   `MAX_PAYLOAD_SIZE` (512 bytes).
 
 use crate::settings::SettingValue;
+use crate::{ConstantInfo, SettingInfo, SuiteInfo, TestInfo};
 
 /// Sync (2) + length (2) + CRC-16 (2).
 pub const FRAME_OVERHEAD: usize = 6;
@@ -53,122 +58,45 @@ pub const MAX_FRAME_SIZE: usize = 518;
 /// Maximum postcard payload bytes in one frame.
 pub const MAX_PAYLOAD_SIZE: usize = 512;
 /// Wire-contract revision carried in [`Telemetry::TargetInfo`].
-///
-/// Incremented whenever `Command` or `Telemetry` gains, loses or reorders a
-/// variant, or a variant's payload changes shape. Variants are append-only.
-/// `0` is reserved for firmware that predates the handshake and never sends
-/// `TargetInfo`.
-pub const PROTOCOL_VERSION: u8 = 1;
+pub const PROTOCOL_VERSION: u8 = 2;
 const START_BYTE_1: u8 = 0xAA;
 const START_BYTE_2: u8 = 0x55;
 
 /// The payload returned by `handle_byte` when a full frame is decoded.
-///
-/// Refers to the decoded raw byte slice inside the reader's internal buffer.
 pub type DecodedFrame<'a> = &'a [u8];
 
 /// Result of polling a command from the host.
-///
-/// Returns a command if successfully decoded or transport error `E`.
 pub type PollResult<E> = Result<Option<Command>, E>;
 
 /// Result of sending telemetry or flushing.
-///
-/// Returns `Ok(())` or transport error `E`.
 pub type SendResult<E> = Result<(), E>;
 
-/// A trait for executing frame-based communication between target and host.
-///
-/// Handlers of this trait bridge the parsed commands and telemetry messages
-/// onto concrete hardware peripherals (like UART, USB or RTT).
+/// Commands sent from the host client to the target MCU.
 ///
 /// # Safety
-/// Implementations must guarantee safe register/hardware access during transfer and framing.
-/// This trait does not use `unsafe` code.
+/// This enum does not use `unsafe` code.
 ///
 /// # Panics
-/// Trait operations do not panic.
+/// Using or serializing this enum does not panic.
 ///
 /// # Example
 /// ```
-/// use control_rs_ets::comms::{HostComms, Telemetry, Command, SendResult, PollResult};
-///
-/// struct MyComms;
-/// impl HostComms for MyComms {
-///     type Error = &'static str;
-///     fn flush(&mut self) -> SendResult<Self::Error> { Ok(()) }
-///     fn poll_command(&mut self) -> PollResult<Self::Error> { Ok(None) }
-///     fn send_telemetry(&mut self, _: &Telemetry<'_>) -> SendResult<Self::Error> { Ok(()) }
-/// }
-///
-/// let mut comms = MyComms;
-/// assert!(comms.flush().is_ok());
+/// use control_rs_ets::comms::Command;
+/// let cmd = Command::ListSuites;
+/// assert_eq!(cmd, Command::ListSuites);
 /// ```
-#[allow(clippy::type_complexity)]
-pub trait HostComms {
-    /// The error type associated with transport failures.
-    type Error;
-
-    /// Closes the communication interface (for example, signaling semihosting exit).
-    fn close(&mut self) {}
-
-    /// Closes the communication interface with a failure/error status.
-    fn close_on_failure(&mut self) {}
-
-    /// Flush any pending buffered data out to the physical interface.
-    ///
-    /// # Returns
-    /// * `SendResult<Self::Error>` - Success or transport error status.
-    ///
-    /// # Errors
-    /// Returns a transport error if flushing the buffer to the physical interface fails.
-    fn flush(&mut self) -> SendResult<Self::Error>;
-
-    /// Read incoming bytes and try to parse a Command.
-    ///
-    /// This should be non-blocking.
-    ///
-    /// # Returns
-    /// * `PollResult<Self::Error>`
-    ///     * `Ok(Some(Command))` when a full valid command frame is parsed.
-    ///     * `Ok(None)` if no command is ready yet.
-    ///     * `Err(Error)` on serial port or protocol errors.
-    ///
-    /// # Errors
-    /// Returns a serial port or protocol error if reading or de-framing fails.
-    fn poll_command(&mut self) -> PollResult<Self::Error>;
-
-    /// Send a telemetry message to the host.
-    ///
-    /// # Arguments
-    /// * `telemetry` - Reference to the telemetry variant schema.
-    ///
-    /// # Returns
-    /// * `SendResult<Self::Error>` - Success or transport error status.
-    ///
-    /// # Errors
-    /// Returns a transport error if serialization or writing to the physical interface fails.
-    fn send_telemetry(
-        &mut self,
-        telemetry: &Telemetry<'_>,
-    ) -> SendResult<Self::Error>;
-}
-
-/// Commands sent from the Host TUI to the Target MCU.
-///
-/// Encapsulates all executable remote operations that can be instructed by the host.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Command {
-    /// Request the target to stream the list of all suites, tests and settings.
+    /// Request the target to stream the list of all suites, tests, constants, and settings.
     ListSuites,
-    /// Request execution of a specific test.
+    /// Request execution of a specific test case.
     RunExecutable {
         /// The ID of the test suite to execute.
         suite_id: u16,
         /// The ID of the test within the suite.
         test_id: u16,
     },
-    /// Update a setting's value.
+    /// Update a runtime-tunable setting's value.
     SetSetting {
         /// The ID of the setting to update.
         setting_id: u16,
@@ -177,7 +105,7 @@ pub enum Command {
         /// The new value of the setting.
         value: SettingValue,
     },
-    /// Request the target to reset.
+    /// Request the target to perform a cooperative reset.
     TryReset,
 }
 
@@ -192,117 +120,288 @@ enum ReaderState {
     WaitStart2,
 }
 
-/// Telemetry and logs sent from the Target MCU to the Host TUI.
+/// A log message produced by the target server.
 ///
-/// Encapsulates all data updates, performance metrics, log outputs and crash reports.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// # Safety
+/// This struct does not use `unsafe` code.
+///
+/// # Panics
+/// Instantiating or serializing this struct does not panic.
+///
+/// # Example
+/// ```
+/// use control_rs_ets::comms::LogMessage;
+/// let log = LogMessage { payload: "ok", suite_id: 0, test_id: 0, timestamp_ns: 100 };
+/// assert_eq!(log.timestamp_ns, 100);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LogMessage<'a> {
+    /// The log text payload.
+    pub payload: &'a str,
+    /// The ID of the test suite.
+    pub suite_id: u16,
+    /// The ID of the test executable.
+    pub test_id: u16,
+    /// Nanoseconds elapsed since boot / epoch.
+    pub timestamp_ns: u64,
+}
+
+/// Performance metrics reported for a completed test case.
+///
+/// # Safety
+/// This struct does not use `unsafe` code.
+///
+/// # Panics
+/// Instantiating or serializing this struct does not panic.
+///
+/// # Example
+/// ```
+/// use control_rs_ets::comms::MetricReport;
+/// let m = MetricReport { cycles: 50, stack_peak: 16, suite_id: 0, test_id: 1, time_ns: 500 };
+/// assert_eq!(m.cycles, 50);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MetricReport {
+    /// CPU cycles consumed during the test run.
+    pub cycles: u64,
+    /// Peak stack memory usage in bytes during the test run.
+    pub stack_peak: u32,
+    /// The ID of the suite containing the test.
+    pub suite_id: u16,
+    /// The ID of the test.
+    pub test_id: u16,
+    /// Elapsed time of the test run in nanoseconds.
+    pub time_ns: u64,
+}
+
+/// Forensic report for an unhandled target panic or hardware exception.
+///
+/// # Safety
+/// This struct does not use `unsafe` code.
+///
+/// # Panics
+/// Instantiating or serializing this struct does not panic.
+///
+/// # Example
+/// ```
+/// use control_rs_ets::comms::PanicReport;
+/// let p = PanicReport { file: "src/main.rs", line: 10, message: "boom" };
+/// assert_eq!(p.line, 10);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PanicReport<'a> {
+    /// Source filename where the panic or exception occurred.
+    pub file: &'a str,
+    /// Source line number where the panic occurred (`0` for hardware exceptions).
+    pub line: u32,
+    /// Formatted diagnostic message.
+    pub message: &'a str,
+}
+
+/// Execution lifecycle state of a test case.
+///
+/// # Safety
+/// This enum does not use `unsafe` code.
+///
+/// # Panics
+/// Using or serializing this enum does not panic.
+///
+/// # Example
+/// ```
+/// use control_rs_ets::comms::TestState;
+/// assert_ne!(TestState::Passed, TestState::Failed);
+/// ```
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+pub enum TestState {
+    /// Test execution failed (panic or hardware exception).
+    Failed,
+    /// Test completed normally.
+    Passed,
+    /// Test is registered but has not yet executed.
+    Pending,
+    /// Test is currently executing.
+    Running,
+}
+
+/// Notification of a test case lifecycle state transition.
+///
+/// # Safety
+/// This struct does not use `unsafe` code.
+///
+/// # Panics
+/// Instantiating or serializing this struct does not panic.
+///
+/// # Example
+/// ```
+/// use control_rs_ets::comms::{TestState, TestStateChange};
+/// let s = TestStateChange { state: TestState::Running, suite_id: 0, test_id: 1 };
+/// assert_eq!(s.state, TestState::Running);
+/// ```
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+pub struct TestStateChange {
+    /// The new state of the test.
+    pub state: TestState,
+    /// The ID of the suite containing the test.
+    pub suite_id: u16,
+    /// The ID of the test.
+    pub test_id: u16,
+}
+
+/// Telemetry and diagnostic records sent from the target MCU to the host.
+///
+/// Variants are append-only to preserve `postcard` discriminant stability.
+///
+/// # Safety
+/// This enum does not use `unsafe` code.
+///
+/// # Panics
+/// Using or serializing this enum does not panic.
+///
+/// # Example
+/// ```
+/// use control_rs_ets::comms::Telemetry;
+/// let t = Telemetry::DiscoveryComplete;
+/// assert_eq!(t, Telemetry::DiscoveryComplete);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Telemetry<'a> {
-    /// Notification that the target has finished sending discovery information.
+    /// Notification that the target has finished streaming discovery records.
     DiscoveryComplete,
-    /// A log message.
+    /// A diagnostic log message.
+    #[serde(borrow)]
     Log(LogMessage<'a>),
     /// Performance metrics for a completed test run.
-    MetricReport {
-        /// CPU cycles consumed during the test run.
-        cycles: u64,
-        /// Peak stack memory usage in bytes during the test run.
-        stack_peak: u32,
-        /// The ID of the suite containing the test.
-        suite_id: u16,
-        /// The ID of the test.
-        test_id: u16,
-        /// Elapsed time of the test run in nanoseconds.
-        time_ns: u64,
-    },
-    /// Metadata about a setting within a suite.
-    SettingInfo {
-        /// The doc comment description of the setting.
-        description: &'a str,
-        /// The name of the setting.
-        name: &'a str,
-        /// The ID assigned to this setting.
-        setting_id: u16,
-        /// The ID of the suite containing this setting.
-        suite_id: u16,
-        /// The current value of the setting.
-        value: SettingValue,
-    },
-    /// Metadata about a discovered suite.
-    SuiteInfo {
-        /// The doc comment description of the suite.
-        description: &'a str,
-        /// The name of the suite.
-        name: &'a str,
-        /// The number of configurable settings in the suite.
-        setting_count: u16,
-        /// The ID assigned to this suite.
-        suite_id: u16,
-        /// The number of tests in the suite.
-        test_count: u16,
-    },
-    /// Notification of a general target crash or panic.
-    TargetPanic {
-        /// The filename where the panic was triggered.
-        file: &'a str,
-        /// The line number where the panic was triggered.
-        line: u32,
-        /// The panic message description.
-        message: &'a str,
-    },
-    /// Metadata about a test within a suite.
-    TestInfo {
-        /// The doc comment description of the test.
-        description: &'a str,
-        /// The name of the test.
-        name: &'a str,
-        /// The ID of the suite containing this test.
-        suite_id: u16,
-        /// The ID assigned to this test.
-        test_id: u16,
-    },
-    /// Notification of a test state transition.
-    TestStateChange {
-        /// The new state of the test.
-        state: TestState,
-        /// The ID of the suite containing the test.
-        suite_id: u16,
-        /// The ID of the test.
-        test_id: u16,
-    },
-    /// Wire-contract revision and target hardware metadata, sent first in
-    /// every discovery stream. Appended last so its discriminant does not
-    /// shift the existing variants.
+    MetricReport(MetricReport),
+    /// Metadata about a runtime-tunable setting within a suite.
+    #[serde(borrow)]
+    SettingInfo(SettingInfo<'a>),
+    /// Metadata about a discovered test suite.
+    #[serde(borrow)]
+    SuiteInfo(SuiteInfo<'a>),
+    /// Notification of a target crash, panic, or hardware exception.
+    #[serde(borrow)]
+    TargetPanic(PanicReport<'a>),
+    /// Metadata about a test executable within a suite.
+    #[serde(borrow)]
+    TestInfo(TestInfo<'a>),
+    /// Notification of a test lifecycle state transition.
+    TestStateChange(TestStateChange),
+    /// Wire-contract revision and target hardware identity metadata.
     TargetInfo {
         /// The target's [`PROTOCOL_VERSION`].
         protocol_version: u8,
-        /// Board identifier chosen by the profiler (`0` when unknown).
+        /// Target board identifier (`0` when unknown).
         board_id: u16,
         /// Core clock frequency in hertz (`0` when unknown).
         core_clock_hz: u32,
         /// FPU capability bits: bit 0 single precision, bit 1 double precision.
         fpu_flags: u8,
     },
+    /// Metadata about a compile-time constant within a suite.
+    #[serde(borrow)]
+    ConstantInfo(ConstantInfo<'a>),
 }
 
-/// The state of a test executable during a test session.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
-)]
-pub enum TestState {
-    /// Test execution failed (for example, panic or assertion failure).
-    Failed,
-    /// Test completed successfully.
-    Passed,
-    /// Test is registered but has not run.
-    Pending,
-    /// Test is currently executing.
-    Running,
-}
-
-/// State machine to de-frame a stream of incoming bytes into packets.
+/// Hardware-agnostic non-blocking byte-stream trait for target peripheral drivers.
 ///
-/// Statefully processes serial stream input byte-by-byte and performs
-/// payload control-rs-verification via CRC-16 checks.
+/// Target board code implements `HostComms` to move raw bytes to and from
+/// physical peripherals (UART, USB CDC, TCP, or semihosting) without interacting
+/// with packet framing or `postcard` serialization.
+///
+/// # Safety
+/// Implementations must ensure safe peripheral access during byte I/O.
+///
+/// # Panics
+/// Trait operations do not panic.
+///
+/// # Example
+/// ```
+/// use control_rs_ets::comms::{HostComms, SendResult};
+///
+/// struct DummyComms;
+/// impl HostComms for DummyComms {
+///     type Error = ();
+///     fn flush(&mut self) -> SendResult<Self::Error> { Ok(()) }
+///     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> { let _ = buf; Ok(0) }
+///     fn write(&mut self, bytes: &[u8]) -> SendResult<Self::Error> { let _ = bytes; Ok(()) }
+/// }
+///
+/// let mut c = DummyComms;
+/// assert!(c.flush().is_ok());
+/// ```
+#[allow(clippy::type_complexity)]
+pub trait HostComms {
+    /// The error type associated with physical transport failures.
+    type Error;
+
+    /// Closes the communication interface cleanly (for example, signaling emulator exit).
+    fn close(&mut self) {}
+
+    /// Closes the communication interface with a failure status.
+    fn close_on_failure(&mut self) {}
+
+    /// Flushes any pending buffered data out to the physical interface.
+    ///
+    /// # Errors
+    /// Returns `Self::Error` if flushing the transport fails.
+    fn flush(&mut self) -> SendResult<Self::Error>;
+
+    /// Reads available incoming bytes into `buf` without blocking.
+    ///
+    /// Returns `Ok(0)` when no incoming bytes are ready.
+    ///
+    /// # Errors
+    /// Returns `Self::Error` if reading from the transport fails.
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error>;
+
+    /// Writes raw bytes to the physical transport.
+    ///
+    /// # Errors
+    /// Returns `Self::Error` if writing to the transport fails.
+    fn write(&mut self, bytes: &[u8]) -> SendResult<Self::Error>;
+}
+
+/// Target-side framing adapter that wraps a raw [`HostComms`] byte-stream driver.
+///
+/// Buffers incoming bytes from `C::read`, decodes verified [`Command`] frames
+/// via [`FrameReader`], and frames outgoing [`Telemetry`] packets via
+/// [`FrameEncoder`].
+///
+/// # Safety
+/// This struct does not use `unsafe` code.
+///
+/// # Panics
+/// Operations on `FramedComms` do not panic.
+///
+/// # Example
+/// ```
+/// use control_rs_ets::comms::{FramedComms, HostComms, SendResult};
+///
+/// struct Dummy;
+/// impl HostComms for Dummy {
+///     type Error = ();
+///     fn flush(&mut self) -> SendResult<()> { Ok(()) }
+///     fn read(&mut self, buf: &mut [u8]) -> Result<usize, ()> { let _ = buf; Ok(0) }
+///     fn write(&mut self, bytes: &[u8]) -> SendResult<()> { let _ = bytes; Ok(()) }
+/// }
+///
+/// let mut fc = FramedComms::new(Dummy);
+/// assert!(fc.poll_command().unwrap().is_none());
+/// ```
+pub struct FramedComms<C> {
+    comms: C,
+    reader: FrameReader,
+    rx_buf: [u8; 64],
+    rx_len: usize,
+    rx_pos: usize,
+}
+
+/// State machine to de-frame a byte stream into CRC-16 verified packets while
+/// rescanning from `sync + 1` on header or checksum corruption.
 ///
 /// # Safety
 /// This struct does not use `unsafe` code.
@@ -313,42 +412,134 @@ pub enum TestState {
 /// # Example
 /// ```
 /// use control_rs_ets::comms::FrameReader;
-///
-/// let mut reader = FrameReader::new();
+/// let reader = FrameReader::new();
 /// assert!(reader.is_idle());
 /// ```
 pub struct FrameReader {
     payload_buffer: [u8; MAX_PAYLOAD_SIZE],
+    raw_window: [u8; MAX_FRAME_SIZE],
+    raw_len: usize,
+    rescan_buf: [u8; MAX_FRAME_SIZE],
+    rescan_len: usize,
+    rescan_pos: usize,
     state: ReaderState,
     temp_len: u16,
 }
 
-/// A log message produced by a test executable or the Server itself.
+/// Zero-allocation helper to serialize and frame payloads, commands, and
+/// telemetry messages into packet wire format.
 ///
-/// Bundles message payload text and ETS metadata tags together.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct LogMessage<'a> {
-    /// The log text payload.
-    pub payload: &'a str,
-    /// The ID of the test suite.
-    pub suite_id: u16,
-    /// The ID of the test executable.
-    pub test_id: u16,
-    /// Microseconds elapsed since boot / epoch.
-    pub timestamp_us: u64,
-}
-
-/// Helper to serialize and frame payloads, commands, and telemetry messages into packet wire format.
+/// # Safety
+/// This struct does not use `unsafe` code.
 ///
-/// # Wire Format
-///
-/// | Field          | Width    | Value                                 |
-/// |:---------------|:---------|:--------------------------------------|
-/// | Sync header    | 2 B      | `0xAA 0x55`                           |
-/// | Payload length | 2 B      | big-endian (`u16`), payload ≤ 512 B   |
-/// | Payload        | variable | `postcard` serialized payload         |
-/// | Checksum       | 2 B      | big-endian CRC-16 (`CRC_16_IBM_SDLC`) |
+/// # Panics
+/// Framing operations do not panic.
 pub struct FrameEncoder;
+
+impl<C: HostComms> FramedComms<C> {
+    /// Wraps a raw [`HostComms`] driver in a `FramedComms` adapter.
+    ///
+    /// # Arguments
+    /// * `comms` - Concrete byte-stream transport driver.
+    ///
+    /// # Returns
+    /// * `Self` - Initialized `FramedComms`.
+    #[must_use]
+    pub const fn new(comms: C) -> Self {
+        Self {
+            comms,
+            reader: FrameReader::new(),
+            rx_buf: [0u8; 64],
+            rx_len: 0,
+            rx_pos: 0,
+        }
+    }
+
+    /// Returns a shared reference to the underlying [`HostComms`] driver.
+    #[must_use]
+    pub const fn inner(&self) -> &C {
+        &self.comms
+    }
+
+    /// Returns a mutable reference to the underlying [`HostComms`] driver.
+    pub const fn inner_mut(&mut self) -> &mut C {
+        &mut self.comms
+    }
+
+    /// Closes the underlying transport cleanly.
+    pub fn close(&mut self) {
+        self.comms.close();
+    }
+
+    /// Closes the underlying transport with a failure status.
+    pub fn close_on_failure(&mut self) {
+        self.comms.close_on_failure();
+    }
+
+    /// Flushes the underlying transport.
+    ///
+    /// # Errors
+    /// Propagates any transport error from `C::flush`.
+    pub fn flush<E>(&mut self) -> SendResult<E>
+    where
+        C: HostComms<Error = E>,
+    {
+        self.comms.flush()
+    }
+
+    /// Polls for the next decoded [`Command`] without blocking.
+    ///
+    /// Drains any unconsumed bytes in `rx_buf` before invoking `C::read` so
+    /// back-to-back commands arriving in a single read burst are decoded in
+    /// order.
+    ///
+    /// # Errors
+    /// Propagates any transport error from `C::read`.
+    pub fn poll_command<E>(&mut self) -> PollResult<E>
+    where
+        C: HostComms<Error = E>,
+    {
+        loop {
+            while self.rx_pos < self.rx_len {
+                let b = self.rx_buf.get(self.rx_pos).copied().unwrap_or(0);
+                self.rx_pos = self.rx_pos.saturating_add(1);
+                if let Some(payload) = self.reader.handle_byte(b)
+                    && let Ok(cmd) = postcard::from_bytes::<Command>(payload)
+                {
+                    return Ok(Some(cmd));
+                }
+            }
+
+            let count = self.comms.read(&mut self.rx_buf)?;
+            if count == 0 {
+                return Ok(None);
+            }
+            self.rx_pos = 0;
+            self.rx_len = count.min(self.rx_buf.len());
+        }
+    }
+
+    /// Serializes and frames a [`Telemetry`] record and writes it to the
+    /// underlying transport.
+    ///
+    /// # Errors
+    /// Propagates any transport error from `C::write`.
+    pub fn send_telemetry<E>(
+        &mut self,
+        telemetry: &Telemetry<'_>,
+    ) -> SendResult<E>
+    where
+        C: HostComms<Error = E>,
+    {
+        let mut buf = [0u8; MAX_FRAME_SIZE];
+        if let Ok(len) = FrameEncoder::frame_telemetry(telemetry, &mut buf)
+            && let Some(slice) = buf.get(..len)
+        {
+            self.comms.write(slice)?;
+        }
+        Ok(())
+    }
+}
 
 impl Default for FrameReader {
     fn default() -> Self {
@@ -357,93 +548,241 @@ impl Default for FrameReader {
 }
 
 impl FrameReader {
-    /// Process a single incoming byte. Returns `Some(&[u8])` when a complete,
-    /// checksum-verified payload has been received.
-    ///
-    /// # Arguments
-    /// * `byte` - Incoming serial stream byte.
-    ///
-    /// # Returns
-    /// * `Option<DecodedFrame<'_>>`
-    ///     * `Some(frame_payload)` - A byte slice reference to the verified frame payload buffer.
-    ///     * `None` - If the frame is still incomplete or the CRC check failed.
-    pub fn handle_byte(&mut self, byte: u8) -> Option<DecodedFrame<'_>> {
+    /// Creates a new `FrameReader`.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            payload_buffer: [0u8; MAX_PAYLOAD_SIZE],
+            raw_window: [0u8; MAX_FRAME_SIZE],
+            raw_len: 0,
+            rescan_buf: [0u8; MAX_FRAME_SIZE],
+            rescan_len: 0,
+            rescan_pos: 0,
+            state: ReaderState::WaitStart1,
+            temp_len: 0,
+        }
+    }
+
+    /// Returns `true` if the reader is idle waiting for the first sync byte (`0xAA`).
+    #[must_use]
+    pub const fn is_idle(&self) -> bool {
+        matches!(self.state, ReaderState::WaitStart1)
+            && self.rescan_pos >= self.rescan_len
+    }
+
+    fn record_raw(&mut self, byte: u8) {
+        if let Some(slot) = self.raw_window.get_mut(self.raw_len) {
+            *slot = byte;
+            self.raw_len = self.raw_len.saturating_add(1);
+        }
+    }
+
+    fn start_rescan(&mut self) {
+        // Copy raw_window[1..raw_len] (everything after the leading 0xAA) into rescan_buf
+        let tail_len = self.raw_len.saturating_sub(1);
+        if tail_len > 0
+            && let (Some(src), Some(dst)) = (
+                self.raw_window.get(1..self.raw_len),
+                self.rescan_buf.get_mut(..tail_len),
+            )
+        {
+            dst.copy_from_slice(src);
+            self.rescan_len = tail_len;
+            self.rescan_pos = 0;
+        }
+        self.raw_len = 0;
+        self.state = ReaderState::WaitStart1;
+    }
+
+    fn step_byte(&mut self, byte: u8) -> Option<usize> {
         match self.state {
             ReaderState::WaitStart1 => {
                 if byte == START_BYTE_1 {
+                    self.raw_len = 0;
+                    self.record_raw(byte);
                     self.state = ReaderState::WaitStart2;
                 }
             }
             ReaderState::WaitStart2 => {
                 if byte == START_BYTE_2 {
+                    self.record_raw(byte);
                     self.state = ReaderState::WaitLen1;
                 } else if byte == START_BYTE_1 {
-                    // Orphan/noise 0xAA left us in WaitStart2; this 0xAA may
-                    // start a real frame, so stay armed for 0x55.
+                    self.raw_len = 0;
+                    self.record_raw(byte);
                 } else {
+                    self.raw_len = 0;
                     self.state = ReaderState::WaitStart1;
                 }
             }
             ReaderState::WaitLen1 => {
+                self.record_raw(byte);
                 self.temp_len = u16::from(byte) << 8;
                 self.state = ReaderState::WaitLen2;
             }
             ReaderState::WaitLen2 => {
+                self.record_raw(byte);
                 self.temp_len |= u16::from(byte);
                 let len = self.temp_len as usize;
                 if len == 0 || len > MAX_PAYLOAD_SIZE {
-                    // Invalid length, reset state machine
-                    self.state = ReaderState::WaitStart1;
+                    self.start_rescan();
                 } else {
                     self.state = ReaderState::ReadingPayload { len, read: 0 };
                 }
             }
-            ReaderState::ReadingPayload { len, ref mut read } => {
-                if let Some(slot) = self.payload_buffer.get_mut(*read) {
+            ReaderState::ReadingPayload { len, mut read } => {
+                self.record_raw(byte);
+                if let Some(slot) = self.payload_buffer.get_mut(read) {
                     *slot = byte;
                 }
-                *read = (*read).saturating_add(1);
-                if *read == len {
+                read = read.saturating_add(1);
+                if read == len {
                     self.state = ReaderState::WaitChecksum1 { len };
+                } else {
+                    self.state = ReaderState::ReadingPayload { len, read };
                 }
             }
             ReaderState::WaitChecksum1 { len } => {
+                self.record_raw(byte);
                 self.state = ReaderState::WaitChecksum2 { len, crc1: byte };
             }
             ReaderState::WaitChecksum2 { len, crc1 } => {
-                let crc_value = (u16::from(crc1) << 8) | u16::from(byte);
-                let crc = crc::Crc::<u16>::new(&crc::CRC_16_IBM_SDLC);
-                let calculated =
-                    crc.checksum(self.payload_buffer.get(..len).unwrap_or(&[]));
-
-                self.state = ReaderState::WaitStart1;
-                if calculated == crc_value {
-                    return self.payload_buffer.get(..len);
-                }
+                self.record_raw(byte);
+                return self.verify_checksum(len, crc1, byte);
             }
         }
         None
     }
 
-    /// Returns true if the reader is currently idle (waiting for a new frame start).
-    ///
-    /// # Returns
-    /// * `bool` - `true` if the frame reader state is in wait-for-start mode.
-    #[must_use]
-    pub const fn is_idle(&self) -> bool {
-        matches!(self.state, ReaderState::WaitStart1)
+    fn verify_checksum(
+        &mut self,
+        len: usize,
+        crc1: u8,
+        crc2: u8,
+    ) -> Option<usize> {
+        let crc_value = (u16::from(crc1) << 8) | u16::from(crc2);
+        let crc = crc::Crc::<u16>::new(&crc::CRC_16_IBM_SDLC);
+        let calculated =
+            crc.checksum(self.payload_buffer.get(..len).unwrap_or(&[]));
+        if calculated == crc_value {
+            self.raw_len = 0;
+            self.state = ReaderState::WaitStart1;
+            Some(len)
+        } else {
+            self.start_rescan();
+            None
+        }
     }
 
-    /// Creates a new `FrameReader`.
+    /// Processes a single incoming byte, rescanning buffered bytes from
+    /// `sync + 1` on invalid length or CRC mismatch.
+    ///
+    /// # Arguments
+    /// * `byte` - Incoming stream byte.
     ///
     /// # Returns
-    /// * `Self` - Initialized `FrameReader` instance.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self {
-            payload_buffer: [0u8; MAX_PAYLOAD_SIZE],
-            state: ReaderState::WaitStart1,
-            temp_len: 0,
+    /// * `Option<DecodedFrame<'_>>` - Verified payload slice when a frame completes.
+    pub fn handle_byte(&mut self, byte: u8) -> Option<DecodedFrame<'_>> {
+        if let Some(len) = self.step_byte(byte) {
+            return self.payload_buffer.get(..len);
+        }
+        while self.rescan_pos < self.rescan_len {
+            let b = self.rescan_buf.get(self.rescan_pos).copied().unwrap_or(0);
+            self.rescan_pos = self.rescan_pos.saturating_add(1);
+            if self.rescan_pos >= self.rescan_len {
+                self.rescan_len = 0;
+                self.rescan_pos = 0;
+            }
+            if let Some(len) = self.step_byte(b) {
+                return self.payload_buffer.get(..len);
+            }
+        }
+        None
+    }
+
+    /// Demultiplexes a slice of stream bytes into raw unframed firmware log
+    /// bytes and CRC-verified telemetry payload slices.
+    ///
+    /// When a candidate `0xAA 0x55` sync header fails length (`1..=512`) or
+    /// CRC-16 validation, the leading `0xAA` byte is emitted to `on_log` and
+    /// the remaining bytes are re-scanned from `sync + 1` (`0x55`), preserving
+    /// every log character while recovering frame alignment.
+    ///
+    /// # Generic Arguments
+    /// * `L` - Callback receiving each raw log byte.
+    /// * `F` - Callback receiving each verified frame payload slice.
+    ///
+    /// # Arguments
+    /// * `bytes` - Incoming stream chunk.
+    /// * `on_log` - Log byte sink.
+    /// * `on_frame` - Verified payload sink.
+    pub fn demux_stream<L, F>(
+        &mut self,
+        bytes: &[u8],
+        mut on_log: L,
+        mut on_frame: F,
+    ) where
+        L: FnMut(u8),
+        F: FnMut(&[u8]),
+    {
+        for &b in bytes {
+            self.demux_one(b, &mut on_log, &mut on_frame);
+            while self.rescan_pos < self.rescan_len {
+                let rb =
+                    self.rescan_buf.get(self.rescan_pos).copied().unwrap_or(0);
+                self.rescan_pos = self.rescan_pos.saturating_add(1);
+                if self.rescan_pos >= self.rescan_len {
+                    self.rescan_len = 0;
+                    self.rescan_pos = 0;
+                }
+                self.demux_one(rb, &mut on_log, &mut on_frame);
+            }
+        }
+    }
+
+    fn demux_one<L, F>(&mut self, byte: u8, on_log: &mut L, on_frame: &mut F)
+    where
+        L: FnMut(u8),
+        F: FnMut(&[u8]),
+    {
+        match self.state {
+            ReaderState::WaitStart1 => {
+                if byte == START_BYTE_1 {
+                    self.raw_len = 0;
+                    self.record_raw(byte);
+                    self.state = ReaderState::WaitStart2;
+                } else {
+                    on_log(byte);
+                }
+            }
+            ReaderState::WaitStart2 => {
+                if byte == START_BYTE_2 {
+                    self.record_raw(byte);
+                    self.state = ReaderState::WaitLen1;
+                } else if byte == START_BYTE_1 {
+                    on_log(START_BYTE_1);
+                    self.raw_len = 0;
+                    self.record_raw(byte);
+                } else {
+                    on_log(START_BYTE_1);
+                    on_log(byte);
+                    self.raw_len = 0;
+                    self.state = ReaderState::WaitStart1;
+                }
+            }
+            _ => {
+                let had_rescan_before = self.rescan_len;
+                if let Some(len) = self.step_byte(byte) {
+                    if let Some(payload) = self.payload_buffer.get(..len) {
+                        on_frame(payload);
+                    }
+                } else if self.rescan_len > had_rescan_before
+                    || matches!(self.state, ReaderState::WaitStart1)
+                {
+                    // Candidate frame was abandoned; emit the leading 0xAA to the log stream.
+                    on_log(START_BYTE_1);
+                }
+            }
         }
     }
 }
@@ -524,7 +863,8 @@ impl FrameEncoder {
     /// Frames a raw payload byte slice into the destination buffer.
     ///
     /// # Errors
-    /// Returns `postcard::Error::SerializeBufferFull` if `dest` is too small or `payload` exceeds `MAX_PAYLOAD_SIZE`.
+    /// Returns `postcard::Error::SerializeBufferFull` if `dest` is too small or
+    /// `payload` exceeds `MAX_PAYLOAD_SIZE`.
     pub fn frame_payload(
         payload: &[u8],
         dest: &mut [u8],
@@ -571,7 +911,7 @@ impl FrameEncoder {
     }
 }
 
-/// Helper to serialize and frame a telemetry message into a destination buffer.
+/// Serializes and frames a [`Telemetry`] message into a destination buffer.
 ///
 /// Forwards to [`FrameEncoder::frame_telemetry`].
 ///
@@ -587,47 +927,99 @@ pub fn frame_telemetry(
 
 #[cfg(test)]
 mod tests {
+    use std::vec::Vec;
+
     use super::*;
+    use crate::Profile;
 
-    /// A decoded payload copied into a fixed buffer, with its length.
+    const GOLDEN_TELEMETRY_VARIANTS: [Telemetry<'static>; 10] = [
+        Telemetry::DiscoveryComplete,
+        Telemetry::Log(LogMessage {
+            payload: "test log",
+            suite_id: 1,
+            test_id: 2,
+            timestamp_ns: 1_000_000,
+        }),
+        Telemetry::MetricReport(MetricReport {
+            cycles: 5000,
+            stack_peak: 256,
+            suite_id: 1,
+            test_id: 2,
+            time_ns: 420_000,
+        }),
+        Telemetry::SettingInfo(SettingInfo {
+            description: "Setting desc",
+            name: "baud_rate",
+            setting_id: 1,
+            suite_id: 2,
+            value: SettingValue::U32(115_200),
+        }),
+        Telemetry::SuiteInfo(SuiteInfo {
+            constant_count: 1,
+            description: "Suite desc",
+            name: "TestSuite1",
+            setting_count: 1,
+            suite_id: 0,
+            test_count: 4,
+        }),
+        Telemetry::TargetPanic(PanicReport {
+            file: "src/main.rs",
+            line: 50,
+            message: "Target panic test",
+        }),
+        Telemetry::TestInfo(TestInfo {
+            description: "Test desc",
+            name: "test_addition",
+            profile: Profile::Full,
+            suite_id: 0,
+            test_id: 1,
+        }),
+        Telemetry::TestStateChange(TestStateChange {
+            state: TestState::Passed,
+            suite_id: 0,
+            test_id: 1,
+        }),
+        Telemetry::TargetInfo {
+            protocol_version: PROTOCOL_VERSION,
+            board_id: 0x0401,
+            core_clock_hz: 600_000_000,
+            fpu_flags: 1,
+        },
+        Telemetry::ConstantInfo(ConstantInfo {
+            constant_id: 0,
+            description: "Const desc",
+            name: "MAX_V",
+            suite_id: 0,
+            value: SettingValue::U32(24),
+        }),
+    ];
+
     type DecodedPayload<const N: usize> = ([u8; N], usize);
-
-    /// Scratch frame buffer with a little slack beyond the largest frame.
     type FrameBuf = [u8; MAX_FRAME_SIZE + 8];
-
-    /// A framed buffer and the frame length, or the framing error.
     type Framed = Result<(FrameBuf, usize), postcard::Error>;
 
-    /// Returns `buf[range]`, failing the test when the range leaves the
-    /// buffer.
     fn span(buf: &[u8], range: core::ops::Range<usize>) -> &[u8] {
         buf.get(range)
             .expect("range must lie inside the frame buffer")
     }
 
-    /// Returns the byte at `index`, failing the test when it is out of range.
     fn byte_at(buf: &[u8], index: usize) -> u8 {
         buf.get(index)
             .copied()
             .expect("index must lie inside the frame buffer")
     }
 
-    /// Big-endian payload length carried in bytes 2 and 3 of a frame.
     fn header_payload_len(buf: &[u8]) -> usize {
         usize::from(
             u16::from(byte_at(buf, 2)) << 8 | u16::from(byte_at(buf, 3)),
         )
     }
 
-    /// Feeds `frame` through a fresh `FrameReader` and reports whether any
-    /// byte completed a frame.
     fn frame_decodes(frame: &[u8]) -> bool {
         let mut reader = FrameReader::new();
         frame.iter().any(|&b| reader.handle_byte(b).is_some())
     }
 
-    /// Feeds `frame` through a fresh `FrameReader` and returns a copy of the
-    /// first payload it yields together with the payload length.
     fn first_payload<const N: usize>(
         frame: &[u8],
     ) -> Option<DecodedPayload<N>> {
@@ -642,8 +1034,6 @@ mod tests {
         None
     }
 
-    /// Frames `cmd`, decodes it back through `FrameReader` and returns the
-    /// deserialized command.
     fn command_round_trip(cmd: &Command) -> Command {
         let mut buf = [0u8; 32];
         let len = FrameEncoder::frame_command(cmd, &mut buf)
@@ -669,15 +1059,13 @@ mod tests {
     #[test]
     fn test_frame_reader_invalid_start_bytes() {
         let mut reader = FrameReader::new();
-        // Send a byte that is not START_BYTE_1
         assert!(reader.handle_byte(0x00).is_none());
         assert!(reader.is_idle());
 
-        // Send START_BYTE_1 followed by not START_BYTE_2
         assert!(reader.handle_byte(START_BYTE_1).is_none());
-        assert!(!reader.is_idle()); // now in WaitStart2
+        assert!(!reader.is_idle());
         assert!(reader.handle_byte(0x00).is_none());
-        assert!(reader.is_idle()); // reset to WaitStart1
+        assert!(reader.is_idle());
     }
 
     #[test]
@@ -688,7 +1076,6 @@ mod tests {
                 .expect("framing");
 
         let mut reader = FrameReader::new();
-        // Noise/orphan 0xAA must not consume the real frame's leading 0xAA.
         assert!(reader.handle_byte(START_BYTE_1).is_none());
         let decoded = span(&buf, 0..framed_len)
             .iter()
@@ -702,21 +1089,17 @@ mod tests {
     #[test]
     fn test_frame_reader_invalid_lengths() {
         let mut reader = FrameReader::new();
-        // Move to WaitLen1
         assert!(reader.handle_byte(START_BYTE_1).is_none());
         assert!(reader.handle_byte(START_BYTE_2).is_none());
-
-        // Send length = 0 (MSB=0, LSB=0)
         assert!(reader.handle_byte(0x00).is_none());
         assert!(reader.handle_byte(0x00).is_none());
-        assert!(reader.is_idle()); // should reset since len = 0 is invalid
+        assert!(reader.is_idle());
 
-        // Send length > MAX_PAYLOAD_SIZE (for example, 513 = MSB=2, LSB=1)
         assert!(reader.handle_byte(START_BYTE_1).is_none());
         assert!(reader.handle_byte(START_BYTE_2).is_none());
         assert!(reader.handle_byte(0x02).is_none());
         assert!(reader.handle_byte(0x01).is_none());
-        assert!(reader.is_idle()); // should reset since len > MAX_PAYLOAD_SIZE
+        assert!(reader.is_idle());
     }
 
     #[test]
@@ -726,16 +1109,13 @@ mod tests {
         let mut buf = [0u8; 128];
         let framed_len = frame_telemetry(&telemetry, &mut buf).unwrap();
 
-        // Feed all bytes except the last one (checksum)
         for &item in buf.iter().take(framed_len - 1) {
             assert!(reader.handle_byte(item).is_none());
         }
-        // Feed the checksum, it should complete and return the payload slice
         let payload = reader
             .handle_byte(buf.get(framed_len - 1).copied().unwrap())
             .unwrap();
 
-        // Deserialize and check
         let decoded: Telemetry<'_> = postcard::from_bytes(payload).unwrap();
         assert!(matches!(decoded, Telemetry::DiscoveryComplete));
         assert!(reader.is_idle());
@@ -748,20 +1128,17 @@ mod tests {
         let mut buf = [0u8; 128];
         let framed_len = frame_telemetry(&telemetry, &mut buf).unwrap();
 
-        // Feed all bytes except the 2 checksum bytes
         for &item in buf.iter().take(framed_len - 2) {
             assert!(reader.handle_byte(item).is_none());
         }
-        // Feed an invalid first checksum byte
         let bad_checksum = buf.get(framed_len - 2).copied().unwrap() ^ 0xFF;
         assert!(reader.handle_byte(bad_checksum).is_none());
-        // Feed the second checksum byte
         assert!(
             reader
                 .handle_byte(buf.get(framed_len - 1).copied().unwrap())
                 .is_none()
         );
-        assert!(reader.is_idle()); // reset
+        assert!(reader.is_idle());
     }
 
     #[test]
@@ -772,8 +1149,6 @@ mod tests {
             let res = frame_telemetry(&telemetry, &mut buf);
             assert!(matches!(res, Err(postcard::Error::SerializeBufferFull)));
         }
-
-        // Buffer large enough for header but too small for payload
         {
             let mut buf = [0u8; 6];
             let res = frame_telemetry(&telemetry, &mut buf);
@@ -783,49 +1158,75 @@ mod tests {
 
     #[test]
     fn test_host_comms_defaults() {
-        struct TestComms;
-        impl HostComms for TestComms {
+        struct LoopbackComms {
+            flushed: bool,
+            rx: Vec<u8>,
+            tx: Vec<u8>,
+        }
+        impl HostComms for LoopbackComms {
             type Error = ();
             fn flush(&mut self) -> Result<(), Self::Error> {
+                self.flushed = true;
                 Ok(())
             }
-            fn poll_command(&mut self) -> Result<Option<Command>, Self::Error> {
-                Ok(None)
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+                let n = self.rx.len().min(buf.len());
+                if let (Some(dst), Some(src)) =
+                    (buf.get_mut(..n), self.rx.get(..n))
+                {
+                    dst.copy_from_slice(src);
+                }
+                self.rx.drain(..n);
+                Ok(n)
             }
-            fn send_telemetry(
-                &mut self,
-                _telemetry: &Telemetry<'_>,
-            ) -> Result<(), Self::Error> {
+            fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
+                self.tx.extend_from_slice(bytes);
                 Ok(())
             }
         }
-        let mut comms = TestComms;
-        comms.close();
-        comms.close_on_failure();
+
+        let mut cmd_buf1 = [0u8; 32];
+        let n1 =
+            FrameEncoder::frame_command(&Command::ListSuites, &mut cmd_buf1)
+                .unwrap();
+        let mut cmd_buf2 = [0u8; 32];
+        let n2 = FrameEncoder::frame_command(&Command::TryReset, &mut cmd_buf2)
+            .unwrap();
+        let mut rx = Vec::new();
+        rx.extend_from_slice(cmd_buf1.get(..n1).unwrap_or(&[]));
+        rx.extend_from_slice(cmd_buf2.get(..n2).unwrap_or(&[]));
+
+        let mut fc = FramedComms::new(LoopbackComms {
+            flushed: false,
+            rx,
+            tx: Vec::new(),
+        });
+        assert!(!fc.inner().flushed);
+        fc.inner_mut().flushed = false;
+        assert_eq!(fc.poll_command().unwrap(), Some(Command::ListSuites));
+        assert_eq!(fc.poll_command().unwrap(), Some(Command::TryReset));
+        assert_eq!(fc.poll_command().unwrap(), None);
+
+        fc.send_telemetry(&Telemetry::DiscoveryComplete).unwrap();
+        fc.flush().unwrap();
+        assert!(fc.inner().flushed);
+        assert!(frame_decodes(&fc.inner().tx));
+        fc.close();
+        fc.close_on_failure();
     }
 
-    /// Byte-level layout of a framed telemetry packet:
-    /// `[0xAA, 0x55, len_hi, len_lo, payload.., crc_hi, crc_lo]`, with the
-    /// CRC-16/IBM-SDLC taken over the payload only.
-    ///
-    /// Every field is asserted against an independently computed value, so a
-    /// swapped header byte, a little-endian length, a CRC over the wrong span
-    /// or an off-by-one placement all fail here.
     #[test]
     fn test_frame_telemetry_byte_layout() {
         let mut buf = [0u8; 128];
         let n = frame_telemetry(&Telemetry::DiscoveryComplete, &mut buf)
             .expect("framing must succeed into a 128 byte buffer");
 
-        // Header.
         assert_eq!(buf[0], 0xAA);
         assert_eq!(buf[1], 0x55);
 
-        // Length is big-endian and counts the payload only.
         let payload_len = header_payload_len(&buf);
         assert_eq!(n, payload_len + 6);
 
-        // The payload is exactly what postcard produces on its own.
         let mut direct = [0u8; 64];
         let encoded =
             postcard::to_slice(&Telemetry::DiscoveryComplete, &mut direct)
@@ -833,19 +1234,15 @@ mod tests {
         assert_eq!(payload_len, encoded.len());
         assert_eq!(span(&buf, 4..4 + payload_len), encoded);
 
-        // CRC over the payload, big-endian, in the last two bytes.
         let crc = crc::Crc::<u16>::new(&crc::CRC_16_IBM_SDLC);
         let want = crc.checksum(encoded);
         let got = u16::from(byte_at(&buf, 4 + payload_len)) << 8
             | u16::from(byte_at(&buf, 5 + payload_len));
         assert_eq!(got, want);
 
-        // Nothing is written past the frame.
         assert!(span(&buf, n..buf.len()).iter().all(|&b| b == 0));
     }
 
-    /// A buffer smaller than the six framing bytes is rejected before
-    /// anything is written, and the boundary is exactly six.
     #[test]
     fn test_frame_telemetry_rejects_short_buffers() {
         for len in 0..6usize {
@@ -861,25 +1258,26 @@ mod tests {
             );
         }
 
-        // A buffer that clears the header check but cannot hold the payload
-        // still fails rather than truncating.
         let mut tight = [0u8; 6];
         assert!(
             frame_telemetry(&Telemetry::DiscoveryComplete, &mut tight).is_err()
         );
     }
 
-    /// A framed packet decodes back through `FrameReader`, and corrupting any
-    /// single byte of the payload or the CRC makes the reader reject it.
     #[test]
     fn test_frame_telemetry_round_trip_and_corruption() {
+        let panic_telem = Telemetry::TargetPanic(PanicReport {
+            file: "src/server.rs",
+            line: 99,
+            message: "assertion failed: x > 0",
+        });
         let mut buf = [0u8; 128];
-        let n = frame_telemetry(&Telemetry::DiscoveryComplete, &mut buf)
+        let n = frame_telemetry(&panic_telem, &mut buf)
             .expect("framing must succeed");
 
         assert!(frame_decodes(span(&buf, 0..n)), "a clean frame must decode");
 
-        // Flipping a bit anywhere after the header must break the frame.
+        // Flipping any single byte or 16-bit burst after the header must fail the CRC check.
         for corrupt_at in 4..n {
             let mut bad = buf;
             let target = bad
@@ -891,21 +1289,40 @@ mod tests {
                 "corrupting byte {corrupt_at} must fail the CRC check"
             );
         }
+
+        // Verify <= 1 frame lost per corruption event: a corrupted header or payload followed
+        // immediately by a valid frame still yields the valid second frame via sync+1 rescan.
+        let mut valid2 = [0u8; 64];
+        let n2 = frame_telemetry(&Telemetry::DiscoveryComplete, &mut valid2)
+            .expect("frame 2");
+        let mut stream = Vec::new();
+        // Corrupted/truncated frame 1 (header claims length 4, followed after 2 bytes by valid2)
+        stream.extend_from_slice(&[0xAA, 0x55, 0x00, 0x04, 0x01, 0x02]);
+        stream.extend_from_slice(valid2.get(..n2).unwrap_or(&[]));
+
+        let mut reader = FrameReader::new();
+        let mut decoded_count = 0;
+        for &b in &stream {
+            if let Some(payload) = reader.handle_byte(b) {
+                let t: Telemetry<'_> = postcard::from_bytes(payload).unwrap();
+                assert_eq!(t, Telemetry::DiscoveryComplete);
+                decoded_count += 1;
+            }
+        }
+        assert_eq!(decoded_count, 1, "at most 1 frame lost on corruption");
     }
 
-    /// The returned length is `6 + payload_len` for every telemetry variant,
-    /// and the frame always starts with the two header bytes.
     #[test]
     fn test_frame_telemetry_length_accounting_across_variants() {
         let variants = [
             Telemetry::DiscoveryComplete,
-            Telemetry::MetricReport {
+            Telemetry::MetricReport(MetricReport {
                 cycles: 123_456,
                 stack_peak: 2048,
                 suite_id: 7,
                 test_id: 9,
                 time_ns: 654_321,
-            },
+            }),
         ];
         for v in &variants {
             let mut buf = [0u8; 128];
@@ -938,13 +1355,13 @@ mod tests {
             suite_id: 1,
             test_id: 2,
         });
-        match decoded_cmd {
-            Command::RunExecutable { suite_id, test_id } => {
-                assert_eq!(suite_id, 1);
-                assert_eq!(test_id, 2);
+        assert_eq!(
+            decoded_cmd,
+            Command::RunExecutable {
+                suite_id: 1,
+                test_id: 2
             }
-            _ => panic!("unexpected command variant"),
-        }
+        );
     }
 
     #[test]
@@ -966,81 +1383,25 @@ mod tests {
             suite_id: 1,
             test_id: 2,
         });
-        assert!(matches!(
+        assert_eq!(
             decoded,
             Command::RunExecutable {
                 suite_id: 1,
                 test_id: 2
             }
-        ));
+        );
     }
 
     #[test]
     fn test_golden_wire_vector_try_reset() {
         let decoded = command_round_trip(&Command::TryReset);
-        assert!(matches!(decoded, Command::TryReset));
+        assert_eq!(decoded, Command::TryReset);
     }
 
-    /// One instance of every telemetry variant, with payload fields chosen
-    /// to exercise each string and integer encoding.
-    fn golden_telemetry_variants() -> [Telemetry<'static>; 8] {
-        [
-            Telemetry::DiscoveryComplete,
-            Telemetry::Log(LogMessage {
-                payload: "test log",
-                suite_id: 1,
-                test_id: 2,
-                timestamp_us: 1000,
-            }),
-            Telemetry::MetricReport {
-                cycles: 5000,
-                stack_peak: 256,
-                suite_id: 1,
-                test_id: 2,
-                time_ns: 420_000,
-            },
-            Telemetry::SettingInfo {
-                description: "Setting desc",
-                name: "baud_rate",
-                setting_id: 1,
-                suite_id: 2,
-                value: SettingValue::U32(115_200),
-            },
-            Telemetry::SuiteInfo {
-                description: "Suite desc",
-                name: "TestSuite1",
-                setting_count: 1,
-                suite_id: 0,
-                test_count: 4,
-            },
-            Telemetry::TargetPanic {
-                file: "src/main.rs",
-                line: 50,
-                message: "Target panic test",
-            },
-            Telemetry::TestInfo {
-                description: "Test desc",
-                name: "test_addition",
-                suite_id: 0,
-                test_id: 1,
-            },
-            Telemetry::TargetInfo {
-                protocol_version: PROTOCOL_VERSION,
-                board_id: 0x0401,
-                core_clock_hz: 600_000_000,
-                fpu_flags: 1,
-            },
-        ]
-    }
-
-    /// Checked-in postcard bytes for `TargetInfo`: variant index 8, then
-    /// the version byte, then varint `board_id`, `core_clock_hz` and the
-    /// flags byte. A change here is a wire break and must bump
-    /// `PROTOCOL_VERSION`.
     #[test]
     fn test_golden_wire_vector_target_info() {
         let info = Telemetry::TargetInfo {
-            protocol_version: 1,
+            protocol_version: PROTOCOL_VERSION,
             board_id: 0x0401,
             core_clock_hz: 600_000_000,
             fpu_flags: 1,
@@ -1049,13 +1410,16 @@ mod tests {
         let bytes = postcard::to_slice(&info, &mut buf).expect("encode");
         assert_eq!(
             bytes,
-            &[0x08, 0x01, 0x81, 0x08, 0x80, 0x8C, 0x8D, 0x9E, 0x02, 0x01]
+            &[0x08, 0x02, 0x81, 0x08, 0x80, 0x8C, 0x8D, 0x9E, 0x02, 0x01]
         );
+        let decoded: Telemetry<'_> =
+            postcard::from_bytes(bytes).expect("decode TargetInfo");
+        assert_eq!(decoded, info);
     }
 
     #[test]
     fn test_golden_wire_vectors_telemetry() {
-        for t in &golden_telemetry_variants() {
+        for t in &GOLDEN_TELEMETRY_VARIANTS {
             let mut buf = [0u8; 256];
             let len = FrameEncoder::frame_telemetry(t, &mut buf)
                 .expect("telemetry framing");
@@ -1066,13 +1430,70 @@ mod tests {
             let (decoded, decoded_len) =
                 first_payload::<256>(span(&buf, 0..len))
                     .expect("a framed telemetry packet must decode");
-            let _dec_t: Telemetry<'_> =
+            let dec_t: Telemetry<'_> =
                 postcard::from_bytes(span(&decoded, 0..decoded_len))
                     .expect("postcard decode telemetry");
+            assert_eq!(&dec_t, t);
         }
     }
 
-    /// Frames `payload` into a buffer of exactly `dest_len` bytes.
+    #[test]
+    fn test_frame_reader_interleaved_log_stream_and_telemetry() {
+        let mut f1 = [0u8; 64];
+        let n1 = frame_telemetry(
+            &Telemetry::TestStateChange(TestStateChange {
+                state: TestState::Running,
+                suite_id: 1,
+                test_id: 0,
+            }),
+            &mut f1,
+        )
+        .unwrap();
+
+        let mut f2 = [0u8; 64];
+        let n2 =
+            frame_telemetry(&Telemetry::DiscoveryComplete, &mut f2).unwrap();
+
+        // Build a stream mixing raw log lines (including a false 0xAA 0x55 sequence!) and valid frames
+        let log_part1 = b"[INFO] boot ok\n";
+        let log_part2_with_sync =
+            &[b'x', 0xAA, 0x55, 0x00, 0x01, b'y', b'z', b'\n'][..];
+        let log_part3 = b"[INFO] done\n";
+
+        let mut stream = Vec::new();
+        stream.extend_from_slice(log_part1);
+        stream.extend_from_slice(f1.get(..n1).unwrap_or(&[]));
+        stream.extend_from_slice(log_part2_with_sync);
+        stream.extend_from_slice(f2.get(..n2).unwrap_or(&[]));
+        stream.extend_from_slice(log_part3);
+
+        let mut reader = FrameReader::new();
+        let mut recovered_logs = Vec::new();
+        let mut recovered_frames = Vec::new();
+
+        reader.demux_stream(
+            &stream,
+            |b| recovered_logs.push(b),
+            |payload| {
+                let t: Telemetry<'_> = postcard::from_bytes(payload).unwrap();
+                let owned = match t {
+                    Telemetry::DiscoveryComplete => 2u8,
+                    Telemetry::TestStateChange(_) => 1u8,
+                    _ => 0u8,
+                };
+                recovered_frames.push(owned);
+            },
+        );
+
+        let mut expected_logs = Vec::new();
+        expected_logs.extend_from_slice(log_part1);
+        expected_logs.extend_from_slice(log_part2_with_sync);
+        expected_logs.extend_from_slice(log_part3);
+
+        assert_eq!(recovered_logs, expected_logs);
+        assert_eq!(recovered_frames, std::vec![1u8, 2u8]);
+    }
+
     fn frame_into(payload: &[u8], dest_len: usize) -> Framed {
         let mut dest = [0u8; MAX_FRAME_SIZE + 8];
         let target = dest

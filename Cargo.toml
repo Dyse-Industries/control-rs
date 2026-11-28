@@ -11,6 +11,7 @@ keywords = ["control", "robotics", "firmware", "autonomy"]
 readme = "README.md"
 exclude = [
     "documentation/",
+    "examples/diagnostic_session/",
     "examples/qemu/",
     "examples/teensy4/",
     "examples/subprograms/",
@@ -85,6 +86,8 @@ std = []
 [dev-dependencies]
 proptest = "1"
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+control-rs-ets = { path = "control-rs-ets" }
+postcard = { version = "1.0", default-features = false }
 
 [[bench]]
 name = "scaling"

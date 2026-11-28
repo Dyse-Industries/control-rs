@@ -66,6 +66,8 @@ impl HostComms for UartComms {
 struct SystemCPUUtils;
 
 impl CPUProfiler for SystemCPUUtils {
+    type Cycles = u64;
+
     fn get_cycles(&self) -> u64 {
         get_cycles()
     }

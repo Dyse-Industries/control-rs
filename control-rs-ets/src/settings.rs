@@ -2,178 +2,109 @@
 //!
 //! # Description
 //!
-//! This module provides the `Setting` trait, value representations and thread-safe atomic wrappers
-//! to manage configurable parameters within a test suite. These parameters can be queried, listed,
-//! and updated dynamically by the host during ETS testing.
+//! This module provides `SettingValue`, `TripleBuffer<T>`, and the concrete
+//! `Setting` descriptor used to manage runtime-tunable parameters within a test
+//! suite.
 //!
 //! # Core Concepts
 //!
-//! - **Setting Trait**: Provides a uniform interface to read and write typed values, retrieve names
-//!   and descriptions and perform type checks.
-//! - **Atomic Setting Wrappers**: Thread-safe implementations for primitive types (`bool`, `f32`,
-//!   `i32`, `u8`, etc.) that allow tests to read configuration parameters while running, without
-//!   requiring heavy lock primitives.
+//! - **`TripleBuffer<T>`**: Lock-free 3-slot interior mutability container in
+//!   static RAM allowing test cases to read primitive parameters directly via
+//!   `get() -> T` without blocking or torn reads.
+//! - **`Setting`**: Read-only Flash descriptor pairing setting metadata (`name`,
+//!   `description`) with type-erased `get` and `set` function pointers to a
+//!   `TripleBuffer<T>`.
 //!
 //! # Usage
 //!
 //! ```
-//! use control_rs_ets::settings::{Setting, SettingValue, AtomicU32Setting};
+//! use control_rs_ets::settings::{Setting, SettingValue, TripleBuffer};
 //!
-//! // Define a setting with a default value of 100
-//! static CYCLE_LIMIT: AtomicU32Setting = AtomicU32Setting::new(
+//! static CYCLE_LIMIT: TripleBuffer<u32> = TripleBuffer::new(100);
+//! static SETTING: Setting = Setting::new(
 //!     "cycle_limit",
 //!     "Maximum cycles before test timeout",
-//!     100
+//!     &CYCLE_LIMIT,
 //! );
 //!
-//! assert_eq!(CYCLE_LIMIT.name(), "cycle_limit");
-//! assert_eq!(CYCLE_LIMIT.get(), SettingValue::U32(100));
+//! assert_eq!(SETTING.name, "cycle_limit");
+//! assert_eq!(CYCLE_LIMIT.get(), 100);
+//! assert_eq!(SETTING.get(), SettingValue::U32(100));
 //!
-//! // Update setting value safely
-//! assert!(CYCLE_LIMIT.set(SettingValue::U32(200)).is_ok());
-//! assert_eq!(CYCLE_LIMIT.get(), SettingValue::U32(200));
+//! assert!(SETTING.set(SettingValue::U32(200)).is_ok());
+//! assert_eq!(CYCLE_LIMIT.get(), 200);
 //! ```
 //!
 //! # Features
 //!
-//! - **Target Agnostic**: Standard Rust atomic primitives are used to offer thread-safe operation.
+//! - **Lock-Free Updates**: Uses an `AtomicU8` index state machine on targets
+//!   with 8-bit atomics, falling back to a single `UnsafeCell<T>` slot on
+//!   `ARMv6-M`.
 //!
 //! # Limitations
 //!
-//! - **Type Coercion**: Values must match the expected type exactly; implicit conversions are not supported.
+//! - **Exact Type Matching**: `Setting::set` rejects mismatched `SettingValue`
+//!   variants without implicit coercion.
 
 #![allow(clippy::arbitrary_source_item_ordering)]
 
-use core::sync::atomic::{
-    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU16, AtomicU32, Ordering,
-};
+use core::cell::UnsafeCell;
+#[cfg(target_has_atomic = "8")]
+use core::sync::atomic::{AtomicU8, Ordering};
 
-#[cfg(target_has_atomic = "64")]
-use core::sync::atomic::AtomicU64;
+/// Initial packed state for [`TripleBuffer`]: `read = 0`, `back = 1`, `write = 2`, `dirty = 0`.
+#[cfg(target_has_atomic = "8")]
+const INITIAL_STATE: u8 = (1 << 2) | (2 << 4);
 
-/// A trait for a configurable setting.
+/// Dirty flag bit in [`TripleBuffer`] state byte.
+#[cfg(target_has_atomic = "8")]
+const DIRTY_BIT: u8 = 1 << 6;
+
+/// Result of a setting mutation operation.
 ///
-/// This trait allows the Server to interact with settings of different
-/// types in a uniform way.
-/// `Sync` is required so the implementors can be placed in `static` memory.
-///
-/// # Safety
-/// Implementors must ensure that get and set operations are thread-safe and maintain consistency.
-/// This trait does not use `unsafe` code.
-///
-/// # Panics
-/// Implementations of this trait do not panic under normal usage.
-///
-/// # Example
-/// ```
-/// use control_rs_ets::settings::{Setting, SettingValue, AtomicBoolSetting};
-///
-/// let s = AtomicBoolSetting::new("my_flag", "A flag", false);
-/// assert_eq!(s.name(), "my_flag");
-/// ```
-pub trait Setting: Sync {
-    /// Returns the description of the setting.
-    ///
-    /// # Returns
-    /// * `&'static str` - The static description text.
-    fn description(&self) -> &'static str;
+/// Indicates success or returns a static string description of the type mismatch.
+pub type SetResult = Result<(), &'static str>;
 
-    /// Returns the expected type of the setting.
-    ///
-    /// # Returns
-    /// * `SettingType` - The enum representing the type of value this setting accepts.
-    fn expected_type(&self) -> SettingType;
+#[cfg(target_has_atomic = "8")]
+type SlotTriplet<T> = [UnsafeCell<T>; 3];
+type SettingGetter = fn(*const ()) -> SettingValue;
+type SettingSetter = fn(*const (), SettingValue) -> SetResult;
 
-    /// Gets the current value of the setting.
-    ///
-    /// # Returns
-    /// * `SettingValue` - The current wrapped value of the setting.
-    fn get(&self) -> SettingValue;
-
-    /// Returns the name of the setting.
-    ///
-    /// # Returns
-    /// * `&'static str` - The static string identifier of the setting.
-    fn name(&self) -> &'static str;
-
-    /// Sets the value of the setting.
-    ///
-    /// # Arguments
-    /// * `value` - The new value wrapper.
-    ///
-    /// # Returns
-    /// * `SetResult`
-    ///     * `Ok(())` - If the value was successfully updated.
-    ///     * `Err(&'static str)` - If the value type does not match the expected type.
-    ///
-    /// # Errors
-    /// Returns an error if the type of the provided value does not match the setting's expected type.
-    fn set(&self, value: SettingValue) -> SetResult;
-}
-
-/// The type of a setting.
+/// A dynamically configurable setting value payload.
 ///
-/// Defines the supported primitive data types for test suite settings.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
-)]
-pub enum SettingType {
-    /// A boolean type.
-    Bool,
-    /// A 32-bit floating point type.
-    F32,
-    /// A 32-bit signed integer type.
-    I32,
-    /// An 8-bit signed integer type.
-    I8,
-    /// A 16-bit unsigned integer type.
-    U16,
-    /// A 32-bit unsigned integer type.
-    U32,
-    /// A 64-bit unsigned integer type.
-    U64,
-    /// An 8-bit unsigned integer type.
-    U8,
-}
-
-/// A value that can be gotten or set by the Server.
-///
-/// Encapsulates the actual setting value payload corresponding to a `SettingType`.
+/// Encapsulates the supported primitive types for compile-time constants and
+/// runtime-tunable settings.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum SettingValue {
     /// A boolean value.
     Bool(bool),
-    /// A 32-bit floating point value.
+    /// A 32-bit floating-point value.
     F32(f32),
-    /// A 32-bit signed integer value.
-    I32(i32),
     /// An 8-bit signed integer value.
     I8(i8),
+    /// A 32-bit signed integer value.
+    I32(i32),
+    /// An 8-bit unsigned integer value.
+    U8(u8),
     /// A 16-bit unsigned integer value.
     U16(u16),
     /// A 32-bit unsigned integer value.
     U32(u32),
     /// A 64-bit unsigned integer value.
     U64(u64),
-    /// An 8-bit unsigned integer value.
-    U8(u8),
 }
 
 impl PartialEq for SettingValue {
-    /// Compares two `SettingValue` instances for equality.
-    ///
-    /// # Returns
-    /// * `bool` - `true` if types match and values are equal. Note that `F32` performs a bitwise comparison.
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Bool(l), Self::Bool(r)) => l == r,
             (Self::F32(l), Self::F32(r)) => l.to_bits() == r.to_bits(),
-            (Self::I32(l), Self::I32(r)) => l == r,
             (Self::I8(l), Self::I8(r)) => l == r,
+            (Self::I32(l), Self::I32(r)) => l == r,
+            (Self::U8(l), Self::U8(r)) => l == r,
             (Self::U16(l), Self::U16(r)) => l == r,
             (Self::U32(l), Self::U32(r)) => l == r,
             (Self::U64(l), Self::U64(r)) => l == r,
-            (Self::U8(l), Self::U8(r)) => l == r,
             _ => false,
         }
     }
@@ -181,286 +112,461 @@ impl PartialEq for SettingValue {
 
 impl Eq for SettingValue {}
 
-/// The result of a set operation.
-///
-/// Indicates success or returns a static string description of the error.
-pub type SetResult = Result<(), &'static str>;
-
-macro_rules! impl_setting {
-    ($struct_name:ident, $inner_type:ty, $atomic_type:ty, $type_variant:ident, $value_variant:ident, $desc:literal, $example_val:expr) => {
-        #[doc = concat!(
-            $desc,
-            "\n\n",
-            "This structure implements the [Setting] trait, wrapping an atomic variable ",
-            "to allow safe multi-threaded access and modification of the configuration value.\n\n",
-            "# Safety\n",
-            "This struct does not use `unsafe` code.\n\n",
-            "# Panics\n",
-            "Instantiating or accessing this struct does not panic.\n\n",
-            "# Example\n",
-            "```\n",
-            "use control_rs_ets::settings::{Setting, SettingValue};\n",
-            "let setting = control_rs_ets::settings::", stringify!($struct_name), "::new(\"test_setting\", \"A test setting\", ", stringify!($example_val), ");\n",
-            "assert_eq!(setting.name(), \"test_setting\");\n",
-            "assert_eq!(setting.get(), SettingValue::", stringify!($value_variant), "(", stringify!($example_val), "));\n",
-            "```"
-        )]
-        pub struct $struct_name {
-            description: &'static str,
-            name: &'static str,
-            value: $atomic_type,
-        }
-
-        impl $struct_name {
-            /// Creates a new setting wrapper.
-            ///
-            /// # Arguments
-            /// * `name` - Static unique identifier.
-            /// * `description` - Descriptive label for the setting.
-            /// * `initial_value` - Starting value.
-            ///
-            /// # Returns
-            /// * `Self` - The initialized setting instance.
-            #[must_use]
-            pub const fn new(
-                name: &'static str,
-                description: &'static str,
-                initial_value: $inner_type,
-            ) -> Self {
-                Self {
-                    description,
-                    name,
-                    value: <$atomic_type>::new(initial_value),
-                }
+macro_rules! impl_setting_value_conversions {
+    ($ty:ty, $variant:ident, $err:literal) => {
+        impl From<$ty> for SettingValue {
+            fn from(value: $ty) -> Self {
+                Self::$variant(value)
             }
         }
 
-        impl Setting for $struct_name {
-            /// Returns the description of the setting.
-            ///
-            /// # Returns
-            /// * `&'static str` - The static description.
-            fn description(&self) -> &'static str {
-                self.description
-            }
+        impl TryFrom<SettingValue> for $ty {
+            type Error = &'static str;
 
-            /// Returns the expected type of the setting.
-            ///
-            /// # Returns
-            /// * `SettingType` - Expected type representation.
-            fn expected_type(&self) -> SettingType {
-                SettingType::$type_variant
-            }
-
-            /// Gets the current value.
-            ///
-            /// # Returns
-            /// * `SettingValue` - Current wrapped value.
-            fn get(&self) -> SettingValue {
-                SettingValue::$value_variant(self.value.load(Ordering::Relaxed))
-            }
-
-            /// Returns the name of the setting.
-            ///
-            /// # Returns
-            /// * `&'static str` - The setting's name.
-            fn name(&self) -> &'static str {
-                self.name
-            }
-
-            /// Sets the value.
-            ///
-            /// # Arguments
-            /// * `value` - Setting value payload.
-            ///
-            /// # Returns
-            /// * `SetResult` - Success or error description.
-            ///
-            /// # Errors
-            /// Returns `Err` if the setting type mismatches.
-            fn set(&self, value: SettingValue) -> SetResult {
-                if let SettingValue::$value_variant(v) = value {
-                    self.value.store(v, Ordering::Relaxed);
-                    Ok(())
+            fn try_from(value: SettingValue) -> Result<Self, Self::Error> {
+                if let SettingValue::$variant(v) = value {
+                    Ok(v)
                 } else {
-                    Err(concat!(
-                        "Type mismatch: expected ",
-                        stringify!($type_variant)
-                    ))
+                    Err($err)
                 }
             }
         }
     };
 }
 
-impl_setting!(
-    AtomicBoolSetting,
-    bool,
-    AtomicBool,
-    Bool,
-    Bool,
-    "A wrapper for a `bool` setting that can be safely shared between threads.",
-    true
-);
+impl_setting_value_conversions!(bool, Bool, "Type mismatch: expected Bool");
+impl_setting_value_conversions!(f32, F32, "Type mismatch: expected F32");
+impl_setting_value_conversions!(i8, I8, "Type mismatch: expected I8");
+impl_setting_value_conversions!(i32, I32, "Type mismatch: expected I32");
+impl_setting_value_conversions!(u8, U8, "Type mismatch: expected U8");
+impl_setting_value_conversions!(u16, U16, "Type mismatch: expected U16");
+impl_setting_value_conversions!(u32, U32, "Type mismatch: expected U32");
+impl_setting_value_conversions!(u64, U64, "Type mismatch: expected U64");
 
-impl_setting!(
-    AtomicI32Setting,
-    i32,
-    AtomicI32,
-    I32,
-    I32,
-    "A wrapper for a `i32` setting that can be safely shared between threads.",
-    10i32
-);
-
-impl_setting!(
-    AtomicI8Setting,
-    i8,
-    AtomicI8,
-    I8,
-    I8,
-    "A wrapper for a `i8` setting that can be safely shared between threads.",
-    5i8
-);
-
-impl_setting!(
-    AtomicU16Setting,
-    u16,
-    AtomicU16,
-    U16,
-    U16,
-    "A wrapper for a `u16` setting that can be safely shared between threads.",
-    20u16
-);
-
-impl_setting!(
-    AtomicU32Setting,
-    u32,
-    AtomicU32,
-    U32,
-    U32,
-    "A wrapper for a `u32` setting that can be safely shared between threads.",
-    100u32
-);
-
-#[cfg(target_has_atomic = "64")]
-impl_setting!(
-    AtomicU64Setting,
-    u64,
-    AtomicU64,
-    U64,
-    U64,
-    "A wrapper for a `u64` setting that can be safely shared between threads.",
-    1000u64
-);
-
-impl_setting!(
-    AtomicU8Setting,
-    u8,
-    AtomicU8,
-    U8,
-    U8,
-    "A wrapper for a `u8` setting that can be safely shared between threads.",
-    42u8
-);
-
-/// A wrapper for a `f32` setting that can be safely shared between threads.
+/// Lock-free triple-buffered container for runtime-tunable parameters.
 ///
-/// This structure implements the [Setting] trait, wrapping an atomic representation of a float.
+/// Stores three `UnsafeCell<T>` slots and a single `AtomicU8` state byte on
+/// targets with 8-bit atomics, or a single `UnsafeCell<T>` slot on targets
+/// without 8-bit atomic operations.
 ///
 /// # Safety
-/// This struct does not use `unsafe` code.
+/// Concurrent single-writer (`set`) and single-reader (`get`) operations access
+/// disjoint buffer slots coordinated by atomic index swaps with acquire/release
+/// ordering.
 ///
 /// # Panics
-/// Instantiating or accessing this struct does not panic.
+/// Operations on `TripleBuffer` do not panic.
 ///
 /// # Example
 /// ```
-/// use control_rs_ets::settings::{Setting, SettingValue, AtomicF32Setting};
+/// use control_rs_ets::settings::TripleBuffer;
 ///
-/// let setting = AtomicF32Setting::new("cutoff_freq", "Lowpass cutoff frequency", 15.5);
-/// assert_eq!(setting.name(), "cutoff_freq");
-/// assert_eq!(setting.get(), SettingValue::F32(15.5));
+/// static GAIN: TripleBuffer<u32> = TripleBuffer::new(1500);
+/// assert_eq!(GAIN.get(), 1500);
+/// GAIN.set(2000);
+/// assert_eq!(GAIN.get(), 2000);
 /// ```
-pub struct AtomicF32Setting {
-    description: &'static str,
-    name: &'static str,
-    value: AtomicU32,
+pub struct TripleBuffer<T: Copy> {
+    #[cfg(target_has_atomic = "8")]
+    buffers: SlotTriplet<T>,
+    #[cfg(target_has_atomic = "8")]
+    state: AtomicU8,
+    #[cfg(not(target_has_atomic = "8"))]
+    value: UnsafeCell<T>,
 }
 
-impl AtomicF32Setting {
-    /// Creates a new `AtomicF32Setting`.
+// SAFETY: `TripleBuffer` coordinates slot access via atomic index transitions
+// (`target_has_atomic = "8"`) or single-core sequential execution (`ARMv6-M`).
+unsafe impl<T: Copy + Send> Sync for TripleBuffer<T> {}
+
+impl<T: Copy> TripleBuffer<T> {
+    /// Creates a new `TripleBuffer` initialized with `initial_value`.
     ///
     /// # Arguments
-    /// * `name` - Static unique identifier.
-    /// * `description` - Descriptive label.
-    /// * `initial_value` - Starting float value.
+    /// * `initial_value` - Initial parameter value placed in all slots.
     ///
     /// # Returns
-    /// * `Self` - The initialized setting instance.
+    /// * `Self` - The initialized `TripleBuffer`.
+    ///
+    /// # Panics
+    /// This function does not panic.
+    ///
+    /// # Safety
+    /// This function does not use `unsafe` code.
+    ///
+    /// # Example
+    /// ```
+    /// use control_rs_ets::settings::TripleBuffer;
+    /// let buf = TripleBuffer::new(42u32);
+    /// assert_eq!(buf.get(), 42);
+    /// ```
     #[must_use]
-    pub const fn new(
+    pub const fn new(initial_value: T) -> Self {
+        Self {
+            #[cfg(target_has_atomic = "8")]
+            buffers: [
+                UnsafeCell::new(initial_value),
+                UnsafeCell::new(initial_value),
+                UnsafeCell::new(initial_value),
+            ],
+            #[cfg(target_has_atomic = "8")]
+            state: AtomicU8::new(INITIAL_STATE),
+            #[cfg(not(target_has_atomic = "8"))]
+            value: UnsafeCell::new(initial_value),
+        }
+    }
+
+    /// Reads the latest published value without blocking.
+    ///
+    /// Swaps the read slot with the back slot if the dirty bit is set and
+    /// returns a copy of the active read slot.
+    ///
+    /// # Returns
+    /// * `T` - Current parameter value.
+    ///
+    /// # Panics
+    /// This function does not panic.
+    ///
+    /// # Safety
+    /// Uses internal atomic slot indices in `0..3` to read the active buffer
+    /// slot disjoint from the writer slot.
+    ///
+    /// # Example
+    /// ```
+    /// use control_rs_ets::settings::TripleBuffer;
+    /// let buf = TripleBuffer::new(7i32);
+    /// assert_eq!(buf.get(), 7);
+    /// ```
+    #[inline]
+    pub fn get(&self) -> T {
+        #[cfg(target_has_atomic = "8")]
+        {
+            let mut cur = self.state.load(Ordering::Acquire);
+            while (cur & DIRTY_BIT) != 0 {
+                let r = cur & 0b11;
+                let b = (cur >> 2) & 0b11;
+                let w = (cur >> 4) & 0b11;
+                let next = b | (r << 2) | (w << 4);
+                match self.state.compare_exchange_weak(
+                    cur,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        cur = next;
+                        break;
+                    }
+                    Err(actual) => cur = actual,
+                }
+            }
+            let read_idx = usize::from(cur & 0b11);
+            let cell = self.buffers.get(read_idx).unwrap_or(&self.buffers[0]);
+            // SAFETY: `read_idx` is owned by the reader and disjoint from `write_idx`.
+            unsafe { *cell.get() }
+        }
+        #[cfg(not(target_has_atomic = "8"))]
+        {
+            // SAFETY: Single-slot fallback on non-atomic targets reads the initialized cell.
+            unsafe { *self.value.get() }
+        }
+    }
+
+    /// Publishes a new value into the write slot and swaps it into the back slot.
+    ///
+    /// # Arguments
+    /// * `value` - New parameter value to publish.
+    ///
+    /// # Panics
+    /// This function does not panic.
+    ///
+    /// # Safety
+    /// Writes strictly to `write_idx` before atomically publishing `write_idx`
+    /// as the new `back_idx`.
+    ///
+    /// # Example
+    /// ```
+    /// use control_rs_ets::settings::TripleBuffer;
+    /// let buf = TripleBuffer::new(1u8);
+    /// buf.set(9);
+    /// assert_eq!(buf.get(), 9);
+    /// ```
+    #[inline]
+    pub fn set(&self, value: T) {
+        #[cfg(target_has_atomic = "8")]
+        {
+            let mut cur = self.state.load(Ordering::Acquire);
+            let write_idx = usize::from((cur >> 4) & 0b11);
+            if let Some(cell) = self.buffers.get(write_idx) {
+                // SAFETY: `write_idx` is owned exclusively by the writer until swapped below.
+                unsafe {
+                    *cell.get() = value;
+                }
+            }
+            loop {
+                let r = cur & 0b11;
+                let b = (cur >> 2) & 0b11;
+                let w = (cur >> 4) & 0b11;
+                let next = r | (w << 2) | (b << 4) | DIRTY_BIT;
+                match self.state.compare_exchange_weak(
+                    cur,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break,
+                    Err(actual) => cur = actual,
+                }
+            }
+        }
+        #[cfg(not(target_has_atomic = "8"))]
+        {
+            // SAFETY: Single-slot fallback on non-atomic targets updates the cell directly.
+            unsafe {
+                *self.value.get() = value;
+            }
+        }
+    }
+}
+
+/// Read-only Flash descriptor binding a named parameter to a [`TripleBuffer<T>`] in RAM.
+///
+/// Replaces dynamic trait objects (`dyn Setting`) so descriptor slices reside
+/// entirely in `.rodata` without vtable pointers.
+///
+/// # Safety
+/// Type-erased function pointers inside `Setting::new` cast `data` back to the
+/// exact `&'static TripleBuffer<T>` reference from which `data` was created.
+///
+/// # Panics
+/// Operations on `Setting` do not panic.
+///
+/// # Example
+/// ```
+/// use control_rs_ets::settings::{Setting, SettingValue, TripleBuffer};
+///
+/// static KP: TripleBuffer<f32> = TripleBuffer::new(1.5);
+/// static DESC: Setting = Setting::new("KP", "Proportional gain", &KP);
+/// assert_eq!(DESC.get(), SettingValue::F32(1.5));
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Setting {
+    /// Static doc-comment description of the setting.
+    pub description: &'static str,
+    /// Static identifier of the setting.
+    pub name: &'static str,
+    data: *const (),
+    get_fn: SettingGetter,
+    set_fn: SettingSetter,
+}
+
+// SAFETY: `data` points to a `'static TripleBuffer<T>` which is `Sync`, and
+// `get_fn`/`set_fn` only perform shared `&TripleBuffer<T>` operations.
+unsafe impl Sync for Setting {}
+
+impl Setting {
+    /// Constructs a new `Setting` descriptor in `const` context.
+    ///
+    /// # Generic Arguments
+    /// * `T` - Primitive setting value type supported by [`SettingValue`].
+    ///
+    /// # Arguments
+    /// * `name` - Static identifier name.
+    /// * `description` - Static doc-comment description.
+    /// * `buffer` - Static reference to the backing [`TripleBuffer<T>`] in RAM.
+    ///
+    /// # Returns
+    /// * `Self` - Concrete `Setting` descriptor.
+    ///
+    /// # Panics
+    /// This function does not panic.
+    ///
+    /// # Safety
+    /// This function does not use `unsafe` code directly; the generated internal
+    /// trampolines dereference `buffer` using its `'static` provenance.
+    ///
+    /// # Example
+    /// ```
+    /// use control_rs_ets::settings::{Setting, SettingValue, TripleBuffer};
+    /// static FLAG: TripleBuffer<bool> = TripleBuffer::new(true);
+    /// static S: Setting = Setting::new("FLAG", "Enable loop", &FLAG);
+    /// assert_eq!(S.get(), SettingValue::Bool(true));
+    /// ```
+    #[must_use]
+    pub const fn new<T>(
         name: &'static str,
         description: &'static str,
-        initial_value: f32,
-    ) -> Self {
+        buffer: &'static TripleBuffer<T>,
+    ) -> Self
+    where
+        T: Copy
+            + Into<SettingValue>
+            + TryFrom<SettingValue, Error = &'static str>
+            + 'static,
+    {
+        fn get_trampoline<T>(ptr: *const ()) -> SettingValue
+        where
+            T: Copy + Into<SettingValue> + 'static,
+        {
+            // SAFETY: `ptr` was created from `buffer: &'static TripleBuffer<T>` in `Setting::new`.
+            let buf = unsafe { &*(ptr.cast::<TripleBuffer<T>>()) };
+            buf.get().into()
+        }
+
+        fn set_trampoline<T>(ptr: *const (), value: SettingValue) -> SetResult
+        where
+            T: Copy + TryFrom<SettingValue, Error = &'static str> + 'static,
+        {
+            let typed = T::try_from(value)?;
+            // SAFETY: `ptr` was created from `buffer: &'static TripleBuffer<T>` in `Setting::new`.
+            let buf = unsafe { &*(ptr.cast::<TripleBuffer<T>>()) };
+            buf.set(typed);
+            Ok(())
+        }
+
         Self {
             description,
             name,
-            value: AtomicU32::new(initial_value.to_bits()),
+            data: core::ptr::from_ref(buffer).cast::<()>(),
+            get_fn: get_trampoline::<T>,
+            set_fn: set_trampoline::<T>,
         }
+    }
+
+    /// Reads the current value of the setting as a [`SettingValue`].
+    ///
+    /// # Returns
+    /// * `SettingValue` - Current value stored in the backing [`TripleBuffer`].
+    ///
+    /// # Panics
+    /// This method does not panic.
+    ///
+    /// # Safety
+    /// This method does not use `unsafe` code directly.
+    ///
+    /// # Example
+    /// ```
+    /// use control_rs_ets::settings::{Setting, SettingValue, TripleBuffer};
+    /// static V: TripleBuffer<u16> = TripleBuffer::new(12);
+    /// static S: Setting = Setting::new("V", "Voltage", &V);
+    /// assert_eq!(S.get(), SettingValue::U16(12));
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn get(&self) -> SettingValue {
+        (self.get_fn)(self.data)
+    }
+
+    /// Updates the setting with a [`SettingValue`] if the variant matches the
+    /// backing [`TripleBuffer`] primitive type.
+    ///
+    /// # Arguments
+    /// * `value` - New value to store.
+    ///
+    /// # Returns
+    /// * `SetResult` - `Ok(())` on type match, or `Err(&'static str)` on mismatch.
+    ///
+    /// # Errors
+    /// Returns `Err` if `value` does not match the setting's primitive type.
+    ///
+    /// # Panics
+    /// This method does not panic.
+    ///
+    /// # Safety
+    /// This method does not use `unsafe` code directly.
+    ///
+    /// # Example
+    /// ```
+    /// use control_rs_ets::settings::{Setting, SettingValue, TripleBuffer};
+    /// static V: TripleBuffer<u16> = TripleBuffer::new(12);
+    /// static S: Setting = Setting::new("V", "Voltage", &V);
+    /// assert!(S.set(SettingValue::U16(24)).is_ok());
+    /// assert!(S.set(SettingValue::Bool(false)).is_err());
+    /// assert_eq!(V.get(), 24);
+    /// ```
+    #[inline]
+    pub fn set(&self, value: SettingValue) -> SetResult {
+        (self.set_fn)(self.data, value)
     }
 }
 
-impl Setting for AtomicF32Setting {
-    /// Returns the description of the setting.
-    ///
-    /// # Returns
-    /// * `&'static str` - The static description.
-    fn description(&self) -> &'static str {
-        self.description
+#[cfg(test)]
+mod tests {
+    use core::mem::{align_of, size_of};
+
+    use super::{Setting, SettingValue, TripleBuffer};
+
+    const fn expected_triple_buffer_size<T>() -> usize {
+        let s = size_of::<T>();
+        let a = align_of::<T>();
+        let raw = s.saturating_mul(3).saturating_add(1);
+        raw.div_ceil(a).saturating_mul(a)
     }
 
-    /// Returns the expected type of the setting.
-    ///
-    /// # Returns
-    /// * `SettingType` - `SettingType::F32`
-    fn expected_type(&self) -> SettingType {
-        SettingType::F32
+    fn assert_triple_buffer_size<T: Copy>() {
+        assert_eq!(
+            size_of::<TripleBuffer<T>>(),
+            expected_triple_buffer_size::<T>()
+        );
     }
 
-    /// Gets the current value.
-    ///
-    /// # Returns
-    /// * `SettingValue` - Current wrapped float value.
-    fn get(&self) -> SettingValue {
-        SettingValue::F32(f32::from_bits(self.value.load(Ordering::Relaxed)))
-    }
+    #[test]
+    fn test_triple_buffer_size_bounds() {
+        static B_BUF: TripleBuffer<bool> = TripleBuffer::new(false);
+        static F_BUF: TripleBuffer<f32> = TripleBuffer::new(1.25);
+        static I8_BUF: TripleBuffer<i8> = TripleBuffer::new(-4);
+        static I32_BUF: TripleBuffer<i32> = TripleBuffer::new(-100);
+        static U8_BUF: TripleBuffer<u8> = TripleBuffer::new(8);
+        static U16_BUF: TripleBuffer<u16> = TripleBuffer::new(16);
+        static U32_BUF: TripleBuffer<u32> = TripleBuffer::new(32);
+        static U64_BUF: TripleBuffer<u64> = TripleBuffer::new(64);
 
-    /// Returns the name of the setting.
-    ///
-    /// # Returns
-    /// * `&'static str` - The setting's name.
-    fn name(&self) -> &'static str {
-        self.name
-    }
+        assert_triple_buffer_size::<bool>();
+        assert_triple_buffer_size::<f32>();
+        assert_triple_buffer_size::<i8>();
+        assert_triple_buffer_size::<i32>();
+        assert_triple_buffer_size::<u8>();
+        assert_triple_buffer_size::<u16>();
+        assert_triple_buffer_size::<u32>();
+        assert_triple_buffer_size::<u64>();
 
-    /// Sets the value.
-    ///
-    /// # Arguments
-    /// * `value` - Setting value payload.
-    ///
-    /// # Returns
-    /// * `SetResult` - Success or error description.
-    ///
-    /// # Errors
-    /// Returns `Err` if the setting type is not `SettingValue::F32`.
-    fn set(&self, value: SettingValue) -> SetResult {
-        if let SettingValue::F32(v) = value {
-            self.value.store(v.to_bits(), Ordering::Relaxed);
-            Ok(())
-        } else {
-            Err("Type mismatch: expected F32")
-        }
+        let flag_s = Setting::new("b", "bool", &B_BUF);
+        let float_s = Setting::new("f", "f32", &F_BUF);
+        let sbyte_s = Setting::new("i8", "i8", &I8_BUF);
+        let sword_s = Setting::new("i32", "i32", &I32_BUF);
+        let byte_s = Setting::new("u8", "u8", &U8_BUF);
+        let half_s = Setting::new("u16", "u16", &U16_BUF);
+        let word_s = Setting::new("u32", "u32", &U32_BUF);
+        let dword_s = Setting::new("u64", "u64", &U64_BUF);
+
+        assert!(flag_s.set(SettingValue::Bool(true)).is_ok() && B_BUF.get());
+        assert!(flag_s.set(SettingValue::U8(1)).is_err());
+        assert!(
+            float_s.set(SettingValue::F32(2.5)).is_ok()
+                && F_BUF.get().to_bits() == 2.5f32.to_bits()
+        );
+        assert!(float_s.set(SettingValue::Bool(false)).is_err());
+        assert!(sbyte_s.set(SettingValue::I8(7)).is_ok() && I8_BUF.get() == 7);
+        assert!(sbyte_s.set(SettingValue::U8(7)).is_err());
+        assert!(
+            sword_s.set(SettingValue::I32(500)).is_ok() && I32_BUF.get() == 500
+        );
+        assert!(sword_s.set(SettingValue::U32(500)).is_err());
+        assert!(byte_s.set(SettingValue::U8(42)).is_ok() && U8_BUF.get() == 42);
+        assert!(byte_s.set(SettingValue::I8(42)).is_err());
+        assert!(
+            half_s.set(SettingValue::U16(1024)).is_ok()
+                && U16_BUF.get() == 1024
+        );
+        assert!(half_s.set(SettingValue::U8(1)).is_err());
+        assert!(
+            word_s.set(SettingValue::U32(999)).is_ok() && U32_BUF.get() == 999
+        );
+        assert!(word_s.set(SettingValue::U16(999)).is_err());
+        assert!(
+            dword_s.set(SettingValue::U64(123_456)).is_ok()
+                && U64_BUF.get() == 123_456
+        );
+        assert!(dword_s.set(SettingValue::U32(123)).is_err());
     }
 }

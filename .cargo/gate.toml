@@ -67,6 +67,7 @@ audit = ["deny", "deny-duplicates", "semver", "geiger"]
 valgrind = ["valgrind"]
 verify = ["cross-compare"]
 coverage = ["coverage"]
+virtual_ets = ["virtual-ets"]
 kani = ["kani"]
 
 # ==============================================================================
@@ -230,6 +231,18 @@ args = [
 diff-trigger = ["README.md", "CONTRIBUTING.md", "documentation/", ".vale.ini", ".vale/", "src/", "benches/", "examples/", "control-rs-ci/", "control-rs-compare/", "control-rs-ets/", "control-rs-macros/", "control-rs-verification/"]
 timeout_secs = 300
 description = "Lints documentation and doc comments for prose style conformity"
+
+# ==============================================================================
+# Virtual ETS Lane Gate
+# ==============================================================================
+
+[virtual-ets]
+mode = "fail"
+command = "cargo run"
+args = ["--example", "diagnostic_session", "--", "--virtual-ets"]
+diff-trigger = ["src/", "examples/qemu/", "examples/diagnostic_session/", "control-rs-ets/", "control-rs-macros/"]
+timeout_secs = 2400
+description = "Builds nested examples/qemu firmware across ARM and RISC-V targets and runs every suite headless under QEMU"
 
 # ==============================================================================
 # Audit and Verify Lane Gates (geiger and valgrind: audit; cross-compare: verify)
