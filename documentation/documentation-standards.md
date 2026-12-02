@@ -113,7 +113,7 @@ The documentation for every public item should adhere to the following order:
 
 ### Example of implementation docs
 
-There will be many implementations of each trait/function, so don't repeat the
+Multiple implementations exist for each trait/function, so don't repeat the
 doc strings in every impl. Instead, it is best to leave a comment with keywords
 the user can search the docs for.
 

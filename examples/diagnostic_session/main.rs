@@ -267,7 +267,7 @@ fn configure_serial_raw(port: &str) -> SessionResult<()> {
         "-F"
     };
     let status = ProcessCommand::new("stty")
-        .args([flag, port, "raw", "-echo", "-echoe", "-echok"])
+        .args([flag, port, "raw", "-echo", "-echoe", "-echok", "clocal"])
         .status()
         .map_err(|e| format!("failed to invoke stty on '{port}': {e}"))?;
     if !status.success() {
@@ -328,16 +328,25 @@ fn run_serial_session(
     record_path: Option<&Path>,
     firmware_path: Option<&Path>,
 ) -> SessionResult<()> {
-    configure_serial_raw(port)?;
+    if cfg!(target_os = "macos") && port.starts_with("/dev/tty.") {
+        eprintln!(
+            "Warning: on macOS, '{port}' may block in open() waiting for DCD; prefer the matching '/dev/cu.*' device."
+        );
+    }
+    eprintln!("[serial] Opening '{port}'...");
+    // Keep the port file handle open across `stty` so the kernel preserves raw
+    // mode instead of resetting serial line settings when `stty` exits.
     let writer = OpenOptions::new()
         .read(true)
         .write(true)
         .open(port)
         .map_err(|e| format!("failed to open serial port '{port}': {e}"))?;
+    configure_serial_raw(port)?;
     let reader = writer
         .try_clone()
         .map_err(|e| format!("failed to clone serial port handle: {e}"))?;
 
+    eprintln!("[serial] Port open in raw mode; starting diagnostic sweep...");
     let rx = spawn_byte_reader(reader);
     let mut session = DiagnosticSession::new(rx, writer, SESSION_READ_TIMEOUT);
     let sweep = session.run_diagnostic_sweep()?;
