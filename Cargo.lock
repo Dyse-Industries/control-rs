@@ -215,6 +215,8 @@ dependencies = [
  "libm",
  "postcard",
  "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

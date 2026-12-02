@@ -931,6 +931,7 @@ mod tests {
 
     use super::*;
     use crate::Profile;
+    use crate::test_support::MockComms;
 
     const GOLDEN_TELEMETRY_VARIANTS: [Telemetry<'static>; 10] = [
         Telemetry::DiscoveryComplete,
@@ -1158,58 +1159,22 @@ mod tests {
 
     #[test]
     fn test_host_comms_defaults() {
-        struct LoopbackComms {
-            flushed: bool,
-            rx: Vec<u8>,
-            tx: Vec<u8>,
-        }
-        impl HostComms for LoopbackComms {
-            type Error = ();
-            fn flush(&mut self) -> Result<(), Self::Error> {
-                self.flushed = true;
-                Ok(())
-            }
-            fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
-                let n = self.rx.len().min(buf.len());
-                if let (Some(dst), Some(src)) =
-                    (buf.get_mut(..n), self.rx.get(..n))
-                {
-                    dst.copy_from_slice(src);
-                }
-                self.rx.drain(..n);
-                Ok(n)
-            }
-            fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
-                self.tx.extend_from_slice(bytes);
-                Ok(())
-            }
-        }
-
-        let mut cmd_buf1 = [0u8; 32];
-        let n1 =
-            FrameEncoder::frame_command(&Command::ListSuites, &mut cmd_buf1)
-                .unwrap();
-        let mut cmd_buf2 = [0u8; 32];
-        let n2 = FrameEncoder::frame_command(&Command::TryReset, &mut cmd_buf2)
-            .unwrap();
-        let mut rx = Vec::new();
-        rx.extend_from_slice(cmd_buf1.get(..n1).unwrap_or(&[]));
-        rx.extend_from_slice(cmd_buf2.get(..n2).unwrap_or(&[]));
-
-        let mut fc = FramedComms::new(LoopbackComms {
-            flushed: false,
-            rx,
-            tx: Vec::new(),
+        let mut fc = FramedComms::new(MockComms {
+            exit_when_empty: false,
+            ..MockComms::with_commands(&[
+                Command::ListSuites,
+                Command::TryReset,
+            ])
         });
-        assert!(!fc.inner().flushed);
-        fc.inner_mut().flushed = false;
+        assert_eq!(fc.inner().flush_count, 0);
+        fc.inner_mut().flush_count = 0;
         assert_eq!(fc.poll_command().unwrap(), Some(Command::ListSuites));
         assert_eq!(fc.poll_command().unwrap(), Some(Command::TryReset));
         assert_eq!(fc.poll_command().unwrap(), None);
 
         fc.send_telemetry(&Telemetry::DiscoveryComplete).unwrap();
         fc.flush().unwrap();
-        assert!(fc.inner().flushed);
+        assert!(fc.inner().flush_count > 0);
         assert!(frame_decodes(&fc.inner().tx));
         fc.close();
         fc.close_on_failure();

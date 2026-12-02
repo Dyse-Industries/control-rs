@@ -91,6 +91,8 @@ pub mod comms;
 pub mod profiler;
 pub mod server;
 pub mod settings;
+#[cfg(test)]
+mod test_support;
 pub mod util;
 
 /// Slice of concrete [`Setting`] descriptors for a test suite.

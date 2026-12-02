@@ -28,12 +28,13 @@ impl SimulatedStack {
 
 impl CPUProfiler for SimulatedProfiler<'_> {
     type Cycles = u64;
+    type Timestamp = u64;
 
-    fn get_cycles(&self) -> u64 {
-        0
+    fn elapsed_nanos(&self, t0: u64, t1: u64) -> u64 {
+        t1.wrapping_sub(t0)
     }
 
-    fn get_nanos(&self) -> u64 {
+    fn get_cycles(&self) -> u64 {
         0
     }
 
@@ -43,6 +44,10 @@ impl CPUProfiler for SimulatedProfiler<'_> {
 
     fn get_stack_end(&self) -> usize {
         core::ptr::addr_of!(self.stack.memory[0]) as usize
+    }
+
+    fn read_timestamp(&self) -> u64 {
+        0
     }
 }
 

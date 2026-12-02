@@ -434,6 +434,7 @@ where
                 }
                 Some(Command::TryReset) => {
                     self.context.comms.flush()?;
+                    self.context.comms.close();
                     self.context.cpu_utils.reset();
                 }
                 None => {}
@@ -763,8 +764,8 @@ mod tests {
     use std::vec::Vec;
 
     use super::*;
-    use crate::comms::{FrameEncoder, FrameReader};
     use crate::profiler::MockProfiler;
+    use crate::test_support::{MockComms, PayloadList, ScriptedProfiler};
 
     static ARM_CALLS: AtomicUsize = AtomicUsize::new(0);
     static ARM_EXECS: [ExecDescriptor; 3] = [
@@ -846,131 +847,10 @@ mod tests {
     static TEST_CALLED: AtomicBool = AtomicBool::new(false);
     static TEST_U8_BUF: TripleBuffer<u8> = TripleBuffer::new(42);
 
-    struct MockComms {
-        fail_on_poll: bool,
-        flush_count: usize,
-        rx: Vec<u8>,
-        tx: Vec<u8>,
-    }
-
-    struct ClockProfiler {
-        cycles: [u64; 2],
-        cycle_reads: std::cell::Cell<usize>,
-        irq_masked_calls: std::cell::Cell<usize>,
-        nanos: [u64; 2],
-        nano_reads: std::cell::Cell<usize>,
-    }
-
     type MockServer = Server<'static, MockComms, MockProfiler>;
-    type PayloadList = Vec<Vec<u8>>;
     type RunOutcome = (ServerResult<&'static str>, MockServer);
     /// Golden diagnostic `TestInfo`: id, name, description and profile.
     type DiagCase = (u16, &'static str, &'static str, Profile);
-
-    impl MockComms {
-        fn with_commands(commands: &[Command]) -> Self {
-            let mut rx = Vec::new();
-            for cmd in commands {
-                let mut buf = [0u8; 64];
-                let n = FrameEncoder::frame_command(cmd, &mut buf).unwrap();
-                rx.extend_from_slice(buf.get(..n).unwrap_or(&[]));
-            }
-            Self {
-                fail_on_poll: false,
-                flush_count: 0,
-                rx,
-                tx: Vec::new(),
-            }
-        }
-
-        fn decoded_payloads(&self) -> PayloadList {
-            let mut reader = FrameReader::new();
-            let mut out = Vec::new();
-            for &b in &self.tx {
-                if let Some(p) = reader.handle_byte(b) {
-                    out.push(p.to_vec());
-                }
-            }
-            out
-        }
-    }
-
-    impl HostComms for MockComms {
-        type Error = &'static str;
-
-        fn flush(&mut self) -> Result<(), Self::Error> {
-            self.flush_count = self.flush_count.saturating_add(1);
-            Ok(())
-        }
-
-        fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
-            if self.fail_on_poll {
-                return Err("Poll failed");
-            }
-            if self.rx.is_empty() {
-                return Err("Exit loop");
-            }
-            let n = self.rx.len().min(buf.len());
-            if let (Some(dst), Some(src)) = (buf.get_mut(..n), self.rx.get(..n))
-            {
-                dst.copy_from_slice(src);
-            }
-            self.rx.drain(..n);
-            Ok(n)
-        }
-
-        fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
-            self.tx.extend_from_slice(bytes);
-            Ok(())
-        }
-    }
-
-    impl ClockProfiler {
-        const fn new(cycles: [u64; 2], nanos: [u64; 2]) -> Self {
-            Self {
-                cycles,
-                cycle_reads: std::cell::Cell::new(0),
-                irq_masked_calls: std::cell::Cell::new(0),
-                nanos,
-                nano_reads: std::cell::Cell::new(0),
-            }
-        }
-
-        fn next(reads: &std::cell::Cell<usize>, values: [u64; 2]) -> u64 {
-            let n = reads.get();
-            reads.set(n.saturating_add(1));
-            values.get(n & 1).copied().unwrap_or(values[1])
-        }
-    }
-
-    impl CPUProfiler for ClockProfiler {
-        type Cycles = u64;
-
-        fn disable_interrupts<F, R>(&self, f: F) -> R
-        where
-            F: FnOnce() -> R,
-        {
-            self.irq_masked_calls
-                .set(self.irq_masked_calls.get().saturating_add(1));
-            f()
-        }
-
-        fn get_cycles(&self) -> u64 {
-            Self::next(&self.cycle_reads, self.cycles)
-        }
-
-        fn get_nanos(&self) -> u64 {
-            Self::next(&self.nano_reads, self.nanos)
-        }
-
-        fn get_sp(&self) -> usize {
-            0
-        }
-
-        fn get_stack_end(&self) -> usize {
-            0
-        }
-    }
 
     const fn default_board() -> BoardInfo {
         BoardInfo {
@@ -1037,27 +917,10 @@ mod tests {
 
     #[test]
     fn test_server_metric_report_flush_error() {
-        struct FailingFlushComms {
-            fail_flush: bool,
-        }
-        impl HostComms for FailingFlushComms {
-            type Error = &'static str;
-            fn flush(&mut self) -> Result<(), Self::Error> {
-                if self.fail_flush {
-                    Err("Flush failed")
-                } else {
-                    Ok(())
-                }
-            }
-            fn read(&mut self, _buf: &mut [u8]) -> Result<usize, Self::Error> {
-                Ok(0)
-            }
-            fn write(&mut self, _bytes: &[u8]) -> Result<(), Self::Error> {
-                Ok(())
-            }
-        }
-
-        let comms = FailingFlushComms { fail_flush: true };
+        let comms = MockComms {
+            fail_flush: true,
+            ..MockComms::with_commands(&[])
+        };
         let mut server = Server::new(
             Context::new(comms, MockProfiler, default_board()),
             SUITES,
@@ -1069,33 +932,12 @@ mod tests {
 
     #[test]
     fn test_server_exit() {
-        struct ExitProfiler;
-        impl CPUProfiler for ExitProfiler {
-            type Cycles = u64;
-
-            fn exit(&self) -> ! {
-                panic!("exit called");
-            }
-            fn get_cycles(&self) -> u64 {
-                0
-            }
-            fn get_nanos(&self) -> u64 {
-                0
-            }
-            fn get_sp(&self) -> usize {
-                0
-            }
-            fn get_stack_end(&self) -> usize {
-                0
-            }
-        }
-
         let res =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut s = Server::new(
                     Context::new(
                         MockComms::with_commands(&[]),
-                        ExitProfiler,
+                        ScriptedProfiler::default(),
                         default_board(),
                     ),
                     SUITES,
@@ -1125,7 +967,7 @@ mod tests {
 
     #[test]
     fn test_host_cpu_profile_utils() {
-        let utils = ClockProfiler::new([10, 85], [1_000, 2_500]);
+        let utils = ScriptedProfiler::new([10, 85], [1_000, 2_500]);
         let metrics = utils.run_profiled(|| {});
         assert_eq!(metrics.cycles, 75);
         assert_eq!(metrics.time_ns, 1_500);
@@ -1293,30 +1135,9 @@ mod tests {
 
     #[test]
     fn test_server_ok_to_reset() {
-        struct ResetTrapProfiler;
-        impl CPUProfiler for ResetTrapProfiler {
-            type Cycles = u64;
-
-            fn get_cycles(&self) -> u64 {
-                0
-            }
-            fn get_nanos(&self) -> u64 {
-                0
-            }
-            fn get_sp(&self) -> usize {
-                0
-            }
-            fn get_stack_end(&self) -> usize {
-                0
-            }
-            fn reset(&self) -> ! {
-                panic!("cooperative reset invoked");
-            }
-        }
-
         let comms = MockComms::with_commands(&[Command::TryReset]);
         let mut server = Server::new(
-            Context::new(comms, ResetTrapProfiler, default_board()),
+            Context::new(comms, ScriptedProfiler::default(), default_board()),
             SUITES,
         );
         let res =
@@ -1423,7 +1244,7 @@ mod tests {
         for (tid, exp_irq_calls, exp_metric) in rows {
             ARM_CALLS.store(0, Ordering::SeqCst);
             let comms = MockComms::with_commands(&[]);
-            let profiler = ClockProfiler::new([10, 50], [100, 500]);
+            let profiler = ScriptedProfiler::new([10, 50], [100, 500]);
             let mut server = Server::new(
                 Context::new(comms, profiler, default_board()),
                 ARM_SUITES,
@@ -1525,7 +1346,7 @@ mod tests {
     fn profiling_reports_elapsed_cycles_and_nanoseconds() {
         let context = Context::new(
             MockComms::with_commands(&[]),
-            ClockProfiler::new([100, 350], [2_000, 7_500]),
+            ScriptedProfiler::new([100, 350], [2_000, 7_500]),
             default_board(),
         );
         let metrics = context.cpu_utils.run_profiled(tare_noop);
@@ -1538,7 +1359,7 @@ mod tests {
     fn log_timestamps_are_in_nanoseconds() {
         let mut context = Context::new(
             MockComms::with_commands(&[]),
-            ClockProfiler::new([0, 0], [4_321_987, 4_321_987]),
+            ScriptedProfiler::new([0, 0], [4_321_987, 4_321_987]),
             default_board(),
         );
         context.report_error_log(1, 2, "boom").unwrap();
