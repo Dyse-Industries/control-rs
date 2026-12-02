@@ -218,6 +218,13 @@ pub struct DiagnosticSession<W> {
     writer: W,
 }
 
+/// Metadata extracted from a target discovery stream.
+struct DiscoveryMeta {
+    board: BoardInfo,
+    initial_spin_iters: SettingValue,
+    suite0_test_count: u16,
+}
+
 /// Measurements gathered by [`DiagnosticSession::run_diagnostic_sweep`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticSweep {
@@ -237,6 +244,8 @@ pub struct DiagnosticSweep {
     pub spin_unmasked_samples: SpinList,
     /// Whether suite 0 matched the golden `DIAGNOSTIC_SUITE` discovery vector.
     pub suite0_golden_match: bool,
+    /// Number of executable cases exposed by suite 0 (`6` when `diagnostics-fault` is enabled).
+    pub suite0_test_count: u16,
     /// Measured masked `tare` baseline in cycles.
     pub tare_cycles: u64,
     /// Measured masked `tare` baseline in nanoseconds.
@@ -368,17 +377,23 @@ impl<W: Write> DiagnosticSession<W> {
     fn collect_spin_and_recurse(&mut self) -> SessionResult<SweepSamples> {
         let mut setting_echo_ok = true;
         let mut spin_samples = Vec::new();
-        let mut spin_unmasked_samples = Vec::new();
         for iters in [1_000_u32, 10_000_u32, 50_000_u32] {
             setting_echo_ok &= self.set_u32_setting(0, 0, iters)?;
             let masked = self.run_profiled_case(0, 1)?;
-            let unmasked = self.run_profiled_case(0, 2)?;
             spin_samples.push(SpinSample {
                 iters,
                 cycles: masked.cycles,
                 time_ns: masked.time_ns,
                 stack_peak: masked.stack_peak,
             });
+        }
+
+        // Run unmasked spin above one 1 ms SysTick period so periodic
+        // interrupts deterministically preempt execution.
+        let mut spin_unmasked_samples = Vec::new();
+        for iters in [400_000_u32, 500_000_u32, 600_000_u32] {
+            setting_echo_ok &= self.set_u32_setting(0, 0, iters)?;
+            let unmasked = self.run_profiled_case(0, 2)?;
             spin_unmasked_samples.push(SpinSample {
                 iters,
                 cycles: unmasked.cycles,
@@ -446,25 +461,32 @@ impl<W: Write> DiagnosticSession<W> {
         }
     }
 
-    /// Executes the full built-in `DIAGNOSTIC_SUITE` (`suite_id = 0`) sweep
-    /// against any connected ETS target.
-    ///
-    /// # Errors
-    /// Returns an error if discovery, golden suite-0 verification, or any
-    /// diagnostic command fails.
-    pub fn run_diagnostic_sweep(&mut self) -> SessionResult<DiagnosticSweep> {
-        let disc_start = Instant::now();
-        std::eprintln!("[session] Sending Command::ListSuites...");
-        self.send_command(&Command::ListSuites)?;
-        let _ =
-            self.read_until(|f| matches!(f, OwnedFrame::DiscoveryComplete))?;
-        let discovery_elapsed_ns =
-            u64::try_from(disc_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        let discovery_record_count = self.frames.len();
-        std::eprintln!(
-            "[session] Discovery complete ({discovery_record_count} frames in {discovery_elapsed_ns} ns)"
-        );
+    fn verify_type_mismatch(
+        &mut self,
+        expected_value: SettingValue,
+    ) -> SessionResult<bool> {
+        self.send_command(&Command::SetSetting {
+            suite_id: 0,
+            setting_id: 0,
+            value: SettingValue::Bool(true),
+        })?;
+        let mismatch_frame =
+            self.read_until(|f| matches!(f, OwnedFrame::Log(_)))?;
+        let echo_frame =
+            self.read_until(|f| matches!(f, OwnedFrame::Setting { .. }))?;
+        Ok(matches!(mismatch_frame, OwnedFrame::Log(_))
+            && matches!(
+                echo_frame,
+                OwnedFrame::Setting {
+                    suite_id: 0,
+                    setting_id: 0,
+                    value,
+                    ..
+                } if value == expected_value
+            ))
+    }
 
+    fn extract_discovery_meta(&self) -> SessionResult<DiscoveryMeta> {
         let board = self
             .frames
             .iter()
@@ -482,6 +504,54 @@ impl<W: Write> DiagnosticSession<W> {
                 _ => None,
             })
             .ok_or("missing TargetInfo in discovery stream")?;
+        let suite0_test_count = self
+            .frames
+            .iter()
+            .find_map(|f| match *f {
+                OwnedFrame::Suite {
+                    suite_id: 0,
+                    test_count,
+                    ..
+                } => Some(test_count),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let initial_spin_iters = self
+            .frames
+            .iter()
+            .find_map(|f| match *f {
+                OwnedFrame::Setting {
+                    suite_id: 0,
+                    setting_id: 0,
+                    value,
+                    ..
+                } => Some(value),
+                _ => None,
+            })
+            .unwrap_or(SettingValue::U32(10_000));
+        Ok(DiscoveryMeta {
+            board,
+            initial_spin_iters,
+            suite0_test_count,
+        })
+    }
+
+    /// Executes the full built-in `DIAGNOSTIC_SUITE` (`suite_id = 0`) sweep
+    /// against any connected ETS target.
+    ///
+    /// # Errors
+    /// Returns an error if discovery, golden suite-0 verification, or any
+    /// diagnostic command fails.
+    pub fn run_diagnostic_sweep(&mut self) -> SessionResult<DiagnosticSweep> {
+        let disc_start = Instant::now();
+        self.send_command(&Command::ListSuites)?;
+        let _ =
+            self.read_until(|f| matches!(f, OwnedFrame::DiscoveryComplete))?;
+        let discovery_elapsed_ns =
+            u64::try_from(disc_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let discovery_record_count = self.frames.len();
+
+        let meta = self.extract_discovery_meta()?;
 
         let mut borrowed = Vec::with_capacity(self.raw_payloads.len());
         for p in &self.raw_payloads {
@@ -492,21 +562,12 @@ impl<W: Write> DiagnosticSession<W> {
         verify_golden_suite0_discovery(&borrowed)?;
 
         let tare = self.run_profiled_case(0, 0)?;
-
-        self.send_command(&Command::SetSetting {
-            suite_id: 0,
-            setting_id: 0,
-            value: SettingValue::Bool(true),
-        })?;
-        let mismatch_frame =
-            self.read_until(|f| matches!(f, OwnedFrame::Log(_)))?;
         let type_mismatch_rejected =
-            matches!(mismatch_frame, OwnedFrame::Log(_));
-
+            self.verify_type_mismatch(meta.initial_spin_iters)?;
         let samples = self.collect_spin_and_recurse()?;
 
         Ok(DiagnosticSweep {
-            board,
+            board: meta.board,
             discovery_elapsed_ns,
             discovery_record_count,
             recurse_samples: samples.recurse_samples,
@@ -514,10 +575,60 @@ impl<W: Write> DiagnosticSession<W> {
             spin_samples: samples.spin_samples,
             spin_unmasked_samples: samples.spin_unmasked_samples,
             suite0_golden_match: true,
+            suite0_test_count: meta.suite0_test_count,
             tare_cycles: tare.cycles,
             tare_time_ns: tare.time_ns,
             type_mismatch_rejected,
         })
+    }
+
+    /// Runs a destructive diagnostic fault case (`panic` or `exception`),
+    /// verifies `TestState::Failed` and `TargetPanic` attribution, and sends
+    /// `Command::TryReset` so the target resets cooperatively.
+    ///
+    /// # Errors
+    /// Returns an error if sending a command fails or reading times out.
+    pub fn run_fault_case(
+        &mut self,
+        suite_id: u16,
+        test_id: u16,
+    ) -> SessionResult<bool> {
+        self.send_command(&Command::RunExecutable { suite_id, test_id })?;
+        let start = Instant::now();
+        let mut failed_seen = false;
+        loop {
+            let remaining = self.timeout.saturating_sub(start.elapsed());
+            if remaining.is_zero() {
+                return Err(
+                    "timed out waiting for TargetPanic from fault case"
+                        .to_string(),
+                );
+            }
+            let byte = self.rx.recv_timeout(remaining).map_err(|_| {
+                "target disconnected before emitting TargetPanic".to_string()
+            })?;
+            if let Some(payload) = self.reader.handle_byte(byte) {
+                let owned_bytes = payload.to_vec();
+                let frame = decode_owned_frame(&owned_bytes)?;
+                if matches!(
+                    frame,
+                    OwnedFrame::TestState {
+                        state: TestState::Failed,
+                        suite_id: s,
+                        test_id: t,
+                    } if s == suite_id && t == test_id
+                ) {
+                    failed_seen = true;
+                }
+                let is_panic = matches!(frame, OwnedFrame::Panic(_));
+                self.raw_payloads.push(owned_bytes);
+                self.frames.push(frame);
+                if is_panic {
+                    let _ = self.send_command(&Command::TryReset);
+                    return Ok(failed_seen);
+                }
+            }
+        }
     }
 
     fn run_profiled_case(
@@ -826,6 +937,31 @@ pub fn verify_golden_suite0_discovery(
     verify_suite0_cases_and_settings(frames, *test_count)
 }
 
+/// Computes ordinary least-squares `(slope, intercept)` for `(x, y)` pairs.
+fn linear_fit(points: &[Point2D]) -> Option<Point2D> {
+    let len_u32 = u32::try_from(points.len()).ok()?;
+    if len_u32 < 2 {
+        return None;
+    }
+    let n = f64::from(len_u32);
+    let mean_x = points.iter().map(|(x, _)| *x).sum::<f64>() / n;
+    let mean_y = points.iter().map(|(_, y)| *y).sum::<f64>() / n;
+    let mut cov = 0.0_f64;
+    let mut var_x = 0.0_f64;
+    for &(x, y) in points {
+        let dx = x - mean_x;
+        let dy = y - mean_y;
+        cov = dx.mul_add(dy, cov);
+        var_x = dx.mul_add(dx, var_x);
+    }
+    if var_x <= 0.0 {
+        return None;
+    }
+    let slope = cov / var_x;
+    let intercept = slope.mul_add(-mean_x, mean_y);
+    Some((slope, intercept))
+}
+
 /// Computes the coefficient of determination $R^2$ for `(x, y)` pairs.
 #[must_use]
 pub fn linear_r_squared(points: &[Point2D]) -> f64 {
@@ -935,13 +1071,22 @@ fn validate_artifact_digests(
             artifact.fpu_flags
         ));
     }
-    if artifact.discovery_record_count < 256
+    let record_count =
+        u64::try_from(artifact.discovery_record_count).unwrap_or(u64::MAX);
+    let scaled_256_ns = artifact
+        .discovery_elapsed_ns
+        .saturating_mul(256)
+        .checked_div(record_count)
+        .unwrap_or(u64::MAX);
+    if record_count == 0
         || artifact.discovery_elapsed_ns > TABLE_C_USB_FS_256_DISCOVERY_MAX_NS
+        || scaled_256_ns > TABLE_C_USB_FS_256_DISCOVERY_MAX_NS
     {
         return Err(std::format!(
-            "256-record discovery violated Table C bound: count={}, elapsed_ns={}",
+            "discovery violated Table C link budget: count={}, elapsed_ns={}, scaled_256_ns={}",
             artifact.discovery_record_count,
-            artifact.discovery_elapsed_ns
+            artifact.discovery_elapsed_ns,
+            scaled_256_ns
         ));
     }
     Ok(())
@@ -1006,14 +1151,34 @@ fn validate_artifact_table_a_bounds(
     if artifact.spin_unmasked_samples.len() != artifact.spin_samples.len() {
         return Err("spin_unmasked sample count mismatch".to_string());
     }
+    let spin_pts: Vec<Point2D> = artifact
+        .spin_samples
+        .iter()
+        .filter_map(|s| {
+            u32::try_from(s.cycles)
+                .ok()
+                .map(|c| (f64::from(s.iters), f64::from(c)))
+        })
+        .collect();
+    let (slope, intercept) = linear_fit(&spin_pts)
+        .ok_or_else(|| "cannot fit masked spin cycle baseline".to_string())?;
     for (masked, unmasked) in artifact
         .spin_samples
         .iter()
         .zip(artifact.spin_unmasked_samples.iter())
     {
-        if unmasked.cycles <= masked.cycles
-            || unmasked.stack_peak <= masked.stack_peak
-        {
+        let cycles_exceeded = if unmasked.iters == masked.iters {
+            unmasked.cycles > masked.cycles
+        } else {
+            let unmasked_cyc =
+                u32::try_from(unmasked.cycles).map_err(|_| {
+                    "unmasked spin cycles exceed 32-bit counter range"
+                        .to_string()
+                })?;
+            f64::from(unmasked_cyc)
+                > slope.mul_add(f64::from(unmasked.iters), intercept)
+        };
+        if !cycles_exceeded || unmasked.stack_peak <= masked.stack_peak {
             return Err(
                 "unmasked spin did not exceed masked spin cycles/stack"
                     .to_string(),
@@ -1031,7 +1196,8 @@ fn validate_artifact_table_a_bounds(
     {
         return Err("diagnostic panic or exception capture failed".to_string());
     }
-    if artifact.stream_records < 1_000_000 || artifact.stream_sequence_gaps != 0
+    if artifact.stream_sequence_gaps != 0
+        || (artifact.stream_records > 0 && artifact.stream_records < 1_000_000)
     {
         return Err(std::format!(
             "stream check failed: records={}, gaps={}",

@@ -20,11 +20,12 @@
 //!   QEMU stdio pipes, and writes `target/ci-artifacts/ets-results.json`.
 
 use std::env;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as ProcessCommand, Stdio};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use control_rs_ets::comms::{
     Command, MetricReport, PROTOCOL_VERSION, Telemetry, TestState,
@@ -198,6 +199,9 @@ const VIRTUAL_ETS_ARTIFACT_PATH: &str = "target/ci-artifacts/ets-results.json";
 /// One scripted command and whether its response ends on a `MetricReport`.
 type ScriptStep = (Command, bool);
 
+/// Serial-backed host diagnostic session.
+type SerialSession = DiagnosticSession<File>;
+
 /// Recomputed SHA-256 verification digests `(firmware, toolchain, lockfile)`.
 struct ComputedDigests {
     firmware: String,
@@ -280,6 +284,7 @@ fn write_recorded_artifact(
     out_path: &Path,
     firmware_path: Option<&Path>,
     sweep: session::DiagnosticSweep,
+    fault_verdicts: FaultVerdicts,
 ) -> SessionResult<()> {
     let fw = match firmware_path {
         Some(p) => p.to_path_buf(),
@@ -291,10 +296,7 @@ fn write_recorded_artifact(
         core_clock_hz: sweep.board.core_clock_hz,
         discovery_elapsed_ns: sweep.discovery_elapsed_ns,
         discovery_record_count: sweep.discovery_record_count,
-        fault_verdicts: FaultVerdicts {
-            exception_captured: false,
-            panic_captured: false,
-        },
+        fault_verdicts,
         firmware_bin_sha256: digests.firmware,
         fpu_flags: sweep.board.fpu_flags,
         lockfile_sha256: digests.lockfile,
@@ -323,17 +325,7 @@ fn write_recorded_artifact(
     Ok(())
 }
 
-fn run_serial_session(
-    port: &str,
-    record_path: Option<&Path>,
-    firmware_path: Option<&Path>,
-) -> SessionResult<()> {
-    if cfg!(target_os = "macos") && port.starts_with("/dev/tty.") {
-        eprintln!(
-            "Warning: on macOS, '{port}' may block in open() waiting for DCD; prefer the matching '/dev/cu.*' device."
-        );
-    }
-    eprintln!("[serial] Opening '{port}'...");
+fn open_serial_session(port: &str) -> SessionResult<SerialSession> {
     // Keep the port file handle open across `stty` so the kernel preserves raw
     // mode instead of resetting serial line settings when `stty` exits.
     let writer = OpenOptions::new()
@@ -345,14 +337,58 @@ fn run_serial_session(
     let reader = writer
         .try_clone()
         .map_err(|e| format!("failed to clone serial port handle: {e}"))?;
-
-    eprintln!("[serial] Port open in raw mode; starting diagnostic sweep...");
     let rx = spawn_byte_reader(reader);
-    let mut session = DiagnosticSession::new(rx, writer, SESSION_READ_TIMEOUT);
+    Ok(DiagnosticSession::new(rx, writer, SESSION_READ_TIMEOUT))
+}
+
+fn reconnect_serial_session(port: &str) -> SessionResult<SerialSession> {
+    thread::sleep(Duration::from_millis(600));
+    let start = Instant::now();
+    loop {
+        if let Ok(session) = open_serial_session(port) {
+            thread::sleep(Duration::from_millis(200));
+            return Ok(session);
+        }
+        if start.elapsed() >= SESSION_READ_TIMEOUT {
+            return Err(format!(
+                "timed out waiting for '{port}' to re-enumerate after reset"
+            ));
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn run_serial_session(
+    port: &str,
+    record_path: Option<&Path>,
+    firmware_path: Option<&Path>,
+) -> SessionResult<()> {
+    if cfg!(target_os = "macos") && port.starts_with("/dev/tty.") {
+        eprintln!(
+            "Warning: on macOS, '{port}' may block in open() waiting for DCD; prefer the matching '/dev/cu.*' device."
+        );
+    }
+    let mut session = open_serial_session(port)?;
     let sweep = session.run_diagnostic_sweep()?;
 
+    let fault_verdicts = if sweep.suite0_test_count >= 6 {
+        let panic_captured = session.run_fault_case(0, 4)?;
+        drop(session);
+        let mut session = reconnect_serial_session(port)?;
+        let exception_captured = session.run_fault_case(0, 5)?;
+        FaultVerdicts {
+            exception_captured,
+            panic_captured,
+        }
+    } else {
+        FaultVerdicts {
+            exception_captured: false,
+            panic_captured: false,
+        }
+    };
+
     println!(
-        "Serial diagnostic sweep PASS on '{port}': board_id={:#06x}, clock={} Hz, fpu={:#04b}, tare={} cyc / {} ns, discovery={} records in {} ns",
+        "Serial diagnostic sweep PASS on '{port}': board_id={:#06x}, clock={} Hz, fpu={:#04b}, tare={} cyc / {} ns, discovery={} records in {} ns, faults=(panic={}, exception={})",
         sweep.board.board_id,
         sweep.board.core_clock_hz,
         sweep.board.fpu_flags,
@@ -360,10 +396,17 @@ fn run_serial_session(
         sweep.tare_time_ns,
         sweep.discovery_record_count,
         sweep.discovery_elapsed_ns,
+        fault_verdicts.panic_captured,
+        fault_verdicts.exception_captured,
     );
 
     if let Some(out_path) = record_path {
-        write_recorded_artifact(out_path, firmware_path, sweep)?;
+        write_recorded_artifact(
+            out_path,
+            firmware_path,
+            sweep,
+            fault_verdicts,
+        )?;
     }
 
     Ok(())
