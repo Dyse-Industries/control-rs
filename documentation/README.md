@@ -106,8 +106,8 @@ record and its status.
 
 ## control-toolboxes
 
-| Design | Status | Implementation |
-|:--|:--|:--|
+| Design                                                                     | Status    | Implementation           |
+|:---------------------------------------------------------------------------|:----------|:-------------------------|
 | [Classical Control Toolbox](control-toolboxes/classical-control-design.md) | In review | `src/classical_control/` |
 
 ## ets
@@ -124,8 +124,8 @@ record and its status.
 
 ## macros
 
-| Design                                                                    | Status | Implementation       |
-|:--------------------------------------------------------------------------|:-------|:---------------------|
+| Design                                                                   | Status | Implementation       |
+|:-------------------------------------------------------------------------|:-------|:---------------------|
 | [Procedural Macros for Distributed Test Discovery](ets/macros-design.md) | Draft  | `control-rs-macros/` |
 
 ## ets-host
@@ -142,9 +142,8 @@ record and its status.
 
 ## vv
 
-| Design                                                                           | Status | Implementation                                   |
-|:---------------------------------------------------------------------------------|:-------|:-------------------------------------------------|
-| [Cross-Compare Harness & HDF5 Comparison System](vv/cross-compare-design.md)     | Stale  | `control-rs-compare/`, `.cargo/compare.toml`     |
-| [Range-Valued On-Target Property Tests](vv/ets-prop-test-design.md)              | Stale  | Not planned; property tests are written manually |
-| [Requirement Traceability Infrastructure](vv/requirement-traceability-design.md) | Ready  | `control-rs-ci/src/trace.rs`                     |
-| [Tracer Link Graph](vv/tracer-link-graph-design.md)                              | Ready  | `control-rs-ci/src/trace/link.rs`                |
+| Design                                                                           | Status | Implementation                               |
+|:---------------------------------------------------------------------------------|:-------|:---------------------------------------------|
+| [Cross-Compare Harness & HDF5 Comparison System](vv/cross-compare-design.md)     | Stale  | `control-rs-compare/`, `.cargo/compare.toml` |
+| [Requirement Traceability Infrastructure](vv/requirement-traceability-design.md) | Ready  | `control-rs-ci/src/trace.rs`                 |
+| [Tracer Link Graph](vv/tracer-link-graph-design.md)                              | Ready  | `control-rs-ci/src/trace/link.rs`            |

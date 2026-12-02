@@ -67,7 +67,7 @@ audit = ["deny", "deny-duplicates", "semver", "geiger"]
 valgrind = ["valgrind"]
 verify = ["cross-compare"]
 coverage = ["coverage"]
-virtual_ets = ["virtual-ets"]
+virtual_ets = ["virtual-ets", "ets-teensy4"]
 kani = ["kani"]
 
 # ==============================================================================
@@ -243,6 +243,14 @@ args = ["--example", "diagnostic_session", "--", "--virtual-ets"]
 diff-trigger = ["src/", "examples/qemu/", "examples/diagnostic_session/", "control-rs-ets/", "control-rs-macros/"]
 timeout_secs = 2400
 description = "Builds nested examples/qemu firmware across ARM and RISC-V targets and runs every suite headless under QEMU"
+
+[ets-teensy4]
+mode = "fail"
+command = "cargo run"
+args = ["--example", "diagnostic_session", "--", "--verify", "examples/teensy4/results/ets-teensy4.json"]
+diff-trigger = ["control-rs-ets/", "control-rs-macros/", "examples/teensy4/", "examples/diagnostic_session/"]
+timeout_secs = 600
+description = "Verifies committed Teensy 4.1 hardware test artifact digests and Table A/C bounds"
 
 # ==============================================================================
 # Audit and Verify Lane Gates (geiger and valgrind: audit; cross-compare: verify)

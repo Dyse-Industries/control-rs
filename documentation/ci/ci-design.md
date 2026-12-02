@@ -479,16 +479,16 @@ description = "Lints documentation and doc comments for prose style conformity"
 [virtual-ets]
 mode = "fail"
 command = "cargo run"
-args = ["--manifest-path", "examples/qemu/Cargo.toml", "--bin", "virtual-ets", "--", "--release"]
+args = ["--example", "diagnostic_session", "--", "--virtual-ets"]
 timeout_secs = 2400
-description = "Builds QEMU ETS firmware variants, verifies section footprints, and runs target suites headless"
+description = "Builds nested examples/qemu firmware across ARM and RISC-V targets and runs every suite headless under QEMU"
 
 [ets-teensy4]
 mode = "fail"
 command = "cargo run"
-args = ["--package", "control-rs-ets", "--example", "diagnostic_session", "--", "--verify", "examples/teensy4/results/ets-teensy4.json"]
+args = ["--example", "diagnostic_session", "--", "--verify", "examples/teensy4/results/ets-teensy4.json"]
 timeout_secs = 600
-description = "Verifies Teensy 4.1 hardware test artifact digests and Table A bounds"
+description = "Verifies committed Teensy 4.1 hardware test artifact digests and Table A/C bounds"
 
 [miri]
 mode = "fail"

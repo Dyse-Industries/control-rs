@@ -176,6 +176,9 @@ jobs:
       - name: Fetch Nested QEMU Example Dependencies
         run: cargo fetch --manifest-path examples/qemu/Cargo.toml
 
+      - name: Fetch Nested Teensy 4 Example Dependencies
+        run: cargo fetch --manifest-path examples/teensy4/Cargo.toml
+
       - name: Run Virtual ETS Group
         run: cargo ci --verbose --diff --group virtual_ets
 
