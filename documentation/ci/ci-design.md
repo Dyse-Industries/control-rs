@@ -133,7 +133,7 @@ minimal-parsing design principle**:
 - **FR-18 - Target & Emulated ETS Gates**: The pipeline must execute the
   declarative ETS verification gates configured in `gate.toml` (`virtual-ets`
   for QEMU target build, emulation, and section-footprint checks, and
-  `ets-teensy4` for hardware result digest and §7 Table A bound verification)
+  `teensy41-ets` for hardware result digest and §7 Table A bound verification)
   under explicit wall-clock bounds without coupling `control-rs-ci` to
   target-specific session logic.
 - **FR-19 - Non-Zero Exit on Empty or Incomplete Verification**: A target run
@@ -483,12 +483,12 @@ args = ["--example", "diagnostic_session", "--", "--virtual-ets"]
 timeout_secs = 2400
 description = "Builds nested examples/qemu firmware across ARM and RISC-V targets and runs every suite headless under QEMU"
 
-[ets-teensy4]
+[teensy41-ets]
 mode = "fail"
 command = "cargo run"
-args = ["--example", "diagnostic_session", "--", "--verify", "examples/teensy4/results/ets-teensy4.json"]
+args = ["--example", "diagnostic_session", "--", "--auto", "examples/teensy4/results/teensy41-ets.json"]
 timeout_secs = 600
-description = "Verifies committed Teensy 4.1 hardware test artifact digests and Table A/C bounds"
+description = "Runs the live Teensy 4.1 diagnostic sweep when connected, then verifies artifact digests and Table A/C bounds"
 
 [miri]
 mode = "fail"
@@ -564,7 +564,8 @@ result is not a failure, but a recorded `Fail` is.
 
 Mutation testing covers the root package in `mutants-<file>-<k>` chunks and
 each workspace tool crate in its own gate: `mutants-ci-0`/`-1` (sharded),
-`mutants-compare`, `mutants-ets` and `mutants-macros`. The root `.cargo/mutants.toml`
+`mutants-compare`, `mutants-ets` and `mutants-macros`. The root
+`.cargo/mutants.toml`
 restricts mutation to `--lib`
 for the root package only, so the workspace gates pass `--no-config`.
 `control-rs-verification` is not mutated: it emits oracles that
@@ -767,11 +768,13 @@ exits 2 with a diagnostic; `run_pipeline` repeats the one-gate check, so a
 library caller cannot append arguments to more than one gate.
 
 The passthrough lives in `cargo gate` only. `cargo ci` runs a pipeline of
-multiple gates, where one argument list has no single target. The `Running` console line
+multiple gates, where one argument list has no single target. The `Running`
+console line
 prints the effective invocation, configured and appended arguments together,
 through `Gate::command_display`.
 
-#### 4.9 Target Build, Virtual & Hardware ETS Gates (`virtual-ets`, `ets-teensy4`)
+#### 4.9 Target Build, Virtual & Hardware ETS Gates (`virtual-ets`,
+`teensy41-ets`)
 
 Embedded target evidence is produced under the `target` group (FR-17, FR-18,
 FR-19) by declarative gates in `.cargo/gate.toml` that invoke the example
@@ -785,8 +788,8 @@ runners built on `control-rs-ets::session`
   `diagnostics` off, and zero suites), inspects post-link section sizes
   (`llvm-size`) against the Flash and static RAM budgets, runs the suites under
   QEMU via the host session, and writes `target/ci-artifacts/ets-results.json`.
-- `ets-teensy4` runs the host diagnostic session gate in verification mode
-  against the committed `examples/teensy4/results/ets-teensy4.json` artifact,
+- `teensy41-ets` runs the host diagnostic session gate in verification mode
+  against the committed `examples/teensy4/results/teensy41-ets.json` artifact,
   recomputing the host runner and Teensy 4.1 firmware ELF SHA-256 digests and
   checking every recorded benchmark metric against its §7 Table A bound.
 - `target-build` (compiling full-workspace firmware for bare-metal targets
@@ -1022,14 +1025,14 @@ full history so the merge-base resolves.
 
 ### 10. Revision History
 
-| Revision | Date               | Author                             | Description                                                                                                                                                                                                                                                                                                                                           |
-|:---------|:-------------------|:-----------------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 1.0      | September 30, 2026 | @MitchellDScott                    | `regression` runs the baseline benchmarks in the same job.                                                                                                                                                                                                                                                                                            |
-| 2.0      | October 1, 2026    | @MitchellDScott                    | Optional gates (`required`, FR-10), the `deny-duplicates` gate and locked builds.                                                                                                                                                                                                                                                                     |
-| 3.0      | October 2, 2026    | @MitchellDScott                    | `kani` and `miri` gate checks (FR-20, FR-21); lockfile path filter.                                                                                                                                                                                                                                                                                   |
-| 4.0      | October 17, 2026   | @MitchellDScott, Claude Sonnet 5.5 | Path-gated skip (FR-22 to FR-24).                                                                                                                                                                                                                                                                                                                     |
-| 5.0      | October 22, 2026   | @MitchellDScott, Claude            | §4.7 `regression` enforces Criterion's `regressed` verdict only when the regression adds at least 1 µs to the benchmark's time, $t\,c/(1 + c)$ for the `time:` estimate $t$ and the `change:` estimate $c$. A floor on $t$ itself let a regression lift a sub-microsecond benchmark over the floor and fail the gate on a shift within runner jitter. |
-| 6.0 | November 27, 2026 | @MitchellDScott, Gemini 4 Argon (High) | Route virtual-ets and ets-teensy4 gates through example runners and remove control-rs-ets-host. Affects FR-18. |
+| Revision | Date               | Author                                 | Description                                                                                                                                                                                                                                                                                                                                           |
+|:---------|:-------------------|:---------------------------------------|:------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 1.0      | September 30, 2026 | @MitchellDScott                        | `regression` runs the baseline benchmarks in the same job.                                                                                                                                                                                                                                                                                            |
+| 2.0      | October 1, 2026    | @MitchellDScott                        | Optional gates (`required`, FR-10), the `deny-duplicates` gate and locked builds.                                                                                                                                                                                                                                                                     |
+| 3.0      | October 2, 2026    | @MitchellDScott                        | `kani` and `miri` gate checks (FR-20, FR-21); lockfile path filter.                                                                                                                                                                                                                                                                                   |
+| 4.0      | October 17, 2026   | @MitchellDScott, Claude Sonnet 5.5     | Path-gated skip (FR-22 to FR-24).                                                                                                                                                                                                                                                                                                                     |
+| 5.0      | October 22, 2026   | @MitchellDScott, Claude                | §4.7 `regression` enforces Criterion's `regressed` verdict only when the regression adds at least 1 µs to the benchmark's time, $t\,c/(1 + c)$ for the `time:` estimate $t$ and the `change:` estimate $c$. A floor on $t$ itself let a regression lift a sub-microsecond benchmark over the floor and fail the gate on a shift within runner jitter. |
+| 6.0      | November 27, 2026  | @MitchellDScott, Gemini 4 Argon (High) | Route virtual-ets and teensy41-ets gates through example runners and remove control-rs-ets-host. Affects FR-18.                                                                                                                                                                                                                                       |
 
 ---
 
