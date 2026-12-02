@@ -309,8 +309,8 @@ pub struct RecurseSample {
 }
 
 /// Structured hardware verification artifact persisted to
-/// `examples/teensy4/results/ets-teensy4.json` and validated by the
-/// `ets-teensy4` CI gate.
+/// `examples/teensy4/results/teensy41-ets.json` and validated by the
+/// `teensy41-ets` CI gate.
 ///
 /// # Safety
 /// This struct does not use `unsafe` code.
@@ -995,7 +995,7 @@ pub fn linear_r_squared(points: &[Point2D]) -> f64 {
 /// SHA-256 digests and all §7 Table A & Table C bounds (`FR-17`).
 ///
 /// # Arguments
-/// * `artifact_path` - Path to `examples/teensy4/results/ets-teensy4.json`.
+/// * `artifact_path` - Path to `examples/teensy4/results/teensy41-ets.json`.
 /// * `expected_host_sha256` - Recomputed SHA-256 hex digest of the host runner binary.
 /// * `expected_firmware_sha256` - Recomputed SHA-256 hex digest of the target firmware binary.
 /// * `expected_board` - Expected target `BoardInfo` (`600_000_000` Hz, `fpu_flags = 0b11`).
@@ -1651,7 +1651,7 @@ mod tests {
     #[test]
     fn test_gate_fails_on_missing_artifact() {
         let missing = PathBuf::from(
-            "/nonexistent/examples/teensy4/results/ets-teensy4.json",
+            "/nonexistent/examples/teensy4/results/teensy41-ets.json",
         );
         let res = validate_hardware_gate_artifact(
             &missing,

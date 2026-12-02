@@ -2,7 +2,12 @@
 //! `--verify` artifact gate, and `--virtual-ets` QEMU runner.
 //!
 //! Operational modes:
-//! - `--serial <port> [--record <artifact.json>] [--firmware <elf>]`:
+//! - `--auto [artifact.json]`: Builds the Teensy 4.1 firmware, detects a
+//!   connected `teensy41-ets` USB CDC board (macOS `ioreg` / Linux `sysfs`) to
+//!   run the live diagnostic sweep and record `artifact.json` when present,
+//!   then validates `artifact.json` against recomputed SHA-256 digests and all
+//!   §7 Table A and Table C bounds.
+//! - `--serial <port|auto> [--record <artifact.json>] [--firmware <elf>]`:
 //!   Connects to any live ETS server over a serial/USB CDC port, executes the
 //!   built-in `DIAGNOSTIC_SUITE` (`suite_id = 0`) sweep via
 //!   [`session::DiagnosticSession`], and optionally writes a verified
@@ -42,7 +47,8 @@ use session::{
 mod session;
 
 /// Default tracked path for the Teensy 4.1 hardware verification artifact.
-const DEFAULT_ARTIFACT_PATH: &str = "examples/teensy4/results/ets-teensy4.json";
+const DEFAULT_ARTIFACT_PATH: &str =
+    "examples/teensy4/results/teensy41-ets.json";
 
 /// Command script for the default QEMU build. Each entry pairs a command with
 /// whether its response ends on a `MetricReport`.
@@ -192,6 +198,22 @@ const TEENSY41_BOARD: BoardInfo = BoardInfo {
 /// Path to the compiled Teensy 4.1 ELF image.
 const TEENSY41_FIRMWARE_BIN: &str =
     "examples/teensy4/target/thumbv7em-none-eabihf/release/teensy4";
+
+/// Expected Teensy 4.1 ETS USB product ID (`0x0483` = `1155`).
+#[cfg(any(target_os = "macos", test))]
+const TEENSY41_USB_PID_DEC: &str = "1155";
+#[cfg(any(target_os = "linux", test))]
+const TEENSY41_USB_PID_HEX: &str = "0483";
+
+/// Expected Teensy 4.1 ETS USB product string (`examples/teensy4/src/main.rs`).
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+const TEENSY41_USB_PRODUCT: &str = "teensy41-ets";
+
+/// Expected Teensy 4.1 ETS USB vendor ID (`0x16c0` = `5824`).
+#[cfg(any(target_os = "macos", test))]
+const TEENSY41_USB_VID_DEC: &str = "5824";
+#[cfg(any(target_os = "linux", test))]
+const TEENSY41_USB_VID_HEX: &str = "16c0";
 
 /// Output path for the virtual-ets JSON summary artifact.
 const VIRTUAL_ETS_ARTIFACT_PATH: &str = "target/ci-artifacts/ets-results.json";
@@ -412,9 +434,128 @@ fn run_serial_session(
     Ok(())
 }
 
-fn verify_only(artifact_path: &Path) -> SessionResult<()> {
-    let fw_path = ensure_teensy_firmware_built()?;
-    let digests = compute_digests_for_firmware(&fw_path)?;
+#[cfg(any(target_os = "macos", test))]
+fn parse_ioreg_quoted_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let (_, rhs) = line.split_once(key)?;
+    let (_, after_eq) = rhs.split_once('=')?;
+    let trimmed = after_eq.trim();
+    trimmed.strip_prefix('"')?.strip_suffix('"')
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_ioreg_numeric_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let (_, rhs) = line.split_once(key)?;
+    let (_, after_eq) = rhs.split_once('=')?;
+    Some(after_eq.trim())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_ioreg_teensy_port(output: &str) -> Option<String> {
+    let mut vid_ok = false;
+    let mut pid_ok = false;
+    let mut product_ok = false;
+    let mut callout: Option<String> = None;
+
+    for line in output.lines() {
+        if line.starts_with("+-o ") {
+            if vid_ok && pid_ok && product_ok && callout.is_some() {
+                return callout;
+            }
+            vid_ok = false;
+            pid_ok = false;
+            product_ok = line.contains(TEENSY41_USB_PRODUCT);
+            callout = None;
+        }
+        if parse_ioreg_numeric_value(line, "\"idVendor\"")
+            == Some(TEENSY41_USB_VID_DEC)
+        {
+            vid_ok = true;
+        }
+        if parse_ioreg_numeric_value(line, "\"idProduct\"")
+            == Some(TEENSY41_USB_PID_DEC)
+        {
+            pid_ok = true;
+        }
+        if parse_ioreg_quoted_value(line, "\"USB Product Name\"")
+            == Some(TEENSY41_USB_PRODUCT)
+        {
+            product_ok = true;
+        }
+        if callout.is_none()
+            && let Some(path) =
+                parse_ioreg_quoted_value(line, "\"IOCalloutDevice\"")
+        {
+            callout = Some(path.to_string());
+        }
+    }
+
+    if vid_ok && pid_ok && product_ok {
+        callout
+    } else {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn detect_teensy_port_linux_in(sys_class_tty: &Path) -> Option<String> {
+    let entries = fs::read_dir(sys_class_tty).ok()?;
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("ttyACM"))
+        .collect();
+    names.sort();
+
+    for name in names {
+        let usb_dev = sys_class_tty.join(&name).join("device").join("..");
+        let vid = fs::read_to_string(usb_dev.join("idVendor")).ok();
+        let pid = fs::read_to_string(usb_dev.join("idProduct")).ok();
+        let product = fs::read_to_string(usb_dev.join("product")).ok();
+        let vid_ok = vid
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|v| v.eq_ignore_ascii_case(TEENSY41_USB_VID_HEX));
+        let pid_ok = pid
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|p| p.eq_ignore_ascii_case(TEENSY41_USB_PID_HEX));
+        let prod_ok =
+            product.as_deref().map(str::trim) == Some(TEENSY41_USB_PRODUCT);
+        if vid_ok && pid_ok && prod_ok {
+            return Some(format!("/dev/{name}"));
+        }
+    }
+    None
+}
+
+fn detect_teensy_port() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = ProcessCommand::new("ioreg")
+            .args(["-r", "-c", "IOUSBHostDevice", "-l", "-w0"])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        parse_macos_ioreg_teensy_port(&text)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        detect_teensy_port_linux_in(Path::new("/sys/class/tty"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+fn verify_artifact_with_firmware(
+    artifact_path: &Path,
+    fw_path: &Path,
+) -> SessionResult<()> {
+    let digests = compute_digests_for_firmware(fw_path)?;
     let expected = ExpectedDigests {
         firmware: &digests.firmware,
         lockfile: &digests.lockfile,
@@ -435,6 +576,27 @@ fn verify_only(artifact_path: &Path) -> SessionResult<()> {
         artifact.discovery_elapsed_ns
     );
     Ok(())
+}
+
+fn verify_only(artifact_path: &Path) -> SessionResult<()> {
+    let fw_path = ensure_teensy_firmware_built()?;
+    verify_artifact_with_firmware(artifact_path, &fw_path)
+}
+
+fn run_auto(artifact_path: &Path) -> SessionResult<()> {
+    let fw_path = ensure_teensy_firmware_built()?;
+    if let Some(port) = detect_teensy_port() {
+        println!(
+            "Detected Teensy 4.1 ETS on '{port}'; running live diagnostic sweep..."
+        );
+        run_serial_session(&port, Some(artifact_path), Some(&fw_path))?;
+    } else {
+        println!(
+            "No Teensy 4.1 ETS detected; verifying committed artifact '{}'",
+            artifact_path.display()
+        );
+    }
+    verify_artifact_with_firmware(artifact_path, &fw_path)
 }
 
 fn build_qemu_elf(
@@ -810,9 +972,17 @@ fn run_virtual_ets() -> SessionResult<()> {
 }
 
 fn parse_serial_args(args: &[String]) -> SessionResult<()> {
-    let port = args
+    let port_arg = args
         .get(1)
         .ok_or("missing serial port path after `--serial`")?;
+    let resolved_port = if port_arg == "auto" {
+        detect_teensy_port().ok_or_else(|| {
+            "no Teensy 4.1 ETS USB device detected for `--serial auto`"
+                .to_string()
+        })?
+    } else {
+        port_arg.clone()
+    };
     let mut record_path: Option<PathBuf> = None;
     let mut firmware_path: Option<PathBuf> = None;
     let mut idx = 2_usize;
@@ -839,7 +1009,11 @@ fn parse_serial_args(args: &[String]) -> SessionResult<()> {
             }
         }
     }
-    run_serial_session(port, record_path.as_deref(), firmware_path.as_deref())
+    run_serial_session(
+        &resolved_port,
+        record_path.as_deref(),
+        firmware_path.as_deref(),
+    )
 }
 
 fn run_cli() -> SessionResult<()> {
@@ -847,6 +1021,11 @@ fn run_cli() -> SessionResult<()> {
     let mode = args.first().map_or("--verify", String::as_str);
 
     match mode {
+        "--auto" => {
+            let path_str =
+                args.get(1).map_or(DEFAULT_ARTIFACT_PATH, String::as_str);
+            run_auto(Path::new(path_str))
+        }
         "--serial" => parse_serial_args(&args),
         "--verify" => {
             let path_str =
@@ -855,7 +1034,7 @@ fn run_cli() -> SessionResult<()> {
         }
         "--virtual-ets" => run_virtual_ets(),
         other => Err(format!(
-            "unrecognized option '{other}'; expected `--serial <port> [--record <path>] [--firmware <elf>]`, `--verify [path]`, or `--virtual-ets`"
+            "unrecognized option '{other}'; expected `--auto [path]`, `--serial <port|auto> [--record <path>] [--firmware <elf>]`, `--verify [path]`, or `--virtual-ets`"
         )),
     }
 }
@@ -864,5 +1043,74 @@ fn main() {
     if let Err(err) = run_cli() {
         eprintln!("diagnostic_session failed: {err}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_macos_ioreg_teensy_port_matches() {
+        let sample = r#"+-o OtherDevice@00100000  <class IOUSBHostDevice>
+  | {
+  |   "idVendor" = 1234
+  |   "idProduct" = 5678
+  |   "USB Product Name" = "other-board"
+  | }
+      +-o IOSerialBSDClient  <class IOSerialBSDClient>
+          {
+            "IOCalloutDevice" = "/dev/cu.usbmodem999"
+          }
++-o teensy41-ets@01100000  <class IOUSBHostDevice>
+  | {
+  |   "idVendor" = 5824
+  |   "idProduct" = 1155
+  |   "USB Product Name" = "teensy41-ets"
+  | }
+      +-o IOSerialBSDClient  <class IOSerialBSDClient>
+          {
+            "IOCalloutDevice" = "/dev/cu.usbmodem101"
+          }
+"#;
+        assert_eq!(
+            parse_macos_ioreg_teensy_port(sample),
+            Some("/dev/cu.usbmodem101".to_string())
+        );
+    }
+
+    #[test]
+    fn test_parse_macos_ioreg_teensy_port_ignores_wrong_device() {
+        let sample = r#"+-o other@01100000  <class IOUSBHostDevice>
+  | {
+  |   "idVendor" = 5824
+  |   "idProduct" = 9999
+  |   "USB Product Name" = "other"
+  | }
+      +-o IOSerialBSDClient  <class IOSerialBSDClient>
+          {
+            "IOCalloutDevice" = "/dev/cu.usbmodem101"
+          }
+"#;
+        assert_eq!(parse_macos_ioreg_teensy_port(sample), None);
+    }
+
+    #[test]
+    fn test_detect_teensy_port_linux_in_matches_sysfs_layout() {
+        let root = std::env::temp_dir()
+            .join(format!("ets_sysfs_tty_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let tty0 = root.join("ttyACM0");
+        let dev0 = tty0.join("device");
+        fs::create_dir_all(&dev0).unwrap();
+        fs::write(tty0.join("idVendor"), "16c0\n").unwrap();
+        fs::write(tty0.join("idProduct"), "0483\n").unwrap();
+        fs::write(tty0.join("product"), "teensy41-ets\n").unwrap();
+
+        assert_eq!(
+            detect_teensy_port_linux_in(&root),
+            Some("/dev/ttyACM0".to_string())
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }
