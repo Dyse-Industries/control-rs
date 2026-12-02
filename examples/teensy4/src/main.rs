@@ -231,7 +231,7 @@ fn setup() -> Context<TeensyComms, CortexMProfiler> {
         .device_class(usbd_serial::USB_CLASS_CDC)
         .build();
 
-    // 4. Configure SysTick for 1 millisecond ticks
+    // 4. Configure SysTick for 1-millisecond ticks
     let mut syst = p.SYST;
     syst.set_clock_source(SystClkSource::Core);
     let reload = board::ARM_FREQUENCY / 1000;

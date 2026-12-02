@@ -197,7 +197,10 @@ pub fn run(&mut self) -> ServerResult<C::Error> {
             Some(Command::SetSetting { suite_id, setting_id, value }) => {
                 self.mutate_setting(suite_id, setting_id, value)?;
             }
-            Some(Command::TryReset) => self.context.cpu_utils.reset(),
+            Some(Command::TryReset) => {
+                self.context.comms.close();
+                self.context.cpu_utils.reset()
+            }
             None => {}
         }
     }
@@ -287,7 +290,9 @@ by `CPUProfiler` ([cpu-profiler-design.md](cpu-profiler-design.md) §4.1):
 ```rust
 let metrics = match exec.profile {
     Profile::Full => Some(self.context.cpu_utils.run_profiled(exec.test_fn)),
-    Profile::Unmasked => Some(self.context.cpu_utils.run_profiled_unmasked(exec.test_fn)),
+    Profile::Unmasked => {
+        Some(self.context.cpu_utils.run_profiled_unmasked(exec.test_fn))
+    }
     Profile::Off => {
         (exec.test_fn)();
         None
@@ -327,12 +332,12 @@ sequenceDiagram
     Server ->> Host: Telemetry::TestStateChange (TestState::Running) & flush() [δ_tx_run]
     Server ->> Ind: set_active(suite_id), set_active(test_id) [δ_ctx_set]
     alt Profile::Full
-        Server ->> + Prof: run_profiled(test_fn) [disable_interrupts, paint, run_clock, scan]
+        Server ->> + Prof: run_profiled(test_fn) [disable_interrupts, paint, sample_raw, scan, convert]
         Prof ->> + Test: Invoke test_fn()
         Test -->> - Prof: Return
         Prof -->> - Server: TestMetrics { cycles, time_ns, stack_peak }
     else Profile::Unmasked
-        Server ->> + Prof: run_profiled_unmasked(test_fn) [paint, run_clock, scan]
+        Server ->> + Prof: run_profiled_unmasked(test_fn) [paint, sample_raw, scan, convert]
         Prof ->> + Test: Invoke test_fn()
         Test -->> - Prof: Return
         Prof -->> - Server: TestMetrics { cycles, time_ns, stack_peak }
@@ -356,11 +361,12 @@ arms.
 2. Marks active indicators (`CURRENT_SUITE.set_active(s)`,
    `CURRENT_TEST.set_active(t)`, $\delta_{\text{ctx,set}}$).
 3. Dispatches case execution to the profiler:
-    - `Profile::Full`: masks interrupts, paints stack, samples clock before and
-      after `test_fn()`, scans stack peak and restores interrupts.
-    - `Profile::Unmasked`: paints stack, leaves interrupts active, samples clock
-      before and after `test_fn()`and scans stack peak (including ISR
-      execution time and stack frames).
+    - `Profile::Full`: masks interrupts, paints stack, samples raw timer and
+      cycle counters before and after `test_fn()`, scans stack peak, restores
+      interrupts, and converts counter deltas to cycles and nanoseconds.
+    - `Profile::Unmasked`: paints stack, leaves interrupts active, samples raw
+      timer and cycle counters before and after `test_fn()`, scans stack peak
+      (including shared-stack ISR frames), and converts counter deltas.
     - `Profile::Off`: executes `test_fn()` directly with no stack painting,
       clock sampling or metric calculation.
 4. Clears indicators (`set_idle()`, $\delta_{\text{ctx,idle}}$).
@@ -368,11 +374,10 @@ arms.
    cases.
 6. For `Full` and `Unmasked`, transmits `Telemetry::MetricReport`
    ($\delta_{\text{tx,metric}}$); for `Off`, metric transmission is omitted.
-7. Tare baseline: both measured arms run the identical machine code inside
-   `run_clock` with `get_cycles()` innermost and `get_nanos()` outermost,
-   preserving a single tare calibration case and allowing users to compare cycle
-   counts against timer nanoseconds to diagnose target clock or timer
-   implementations.
+7. Tare baseline: both measured arms run identical machine code inside
+   `sample_raw` with `get_cycles()` innermost and `read_timestamp()` outermost,
+   evaluating `elapsed` and `elapsed_nanos` after `read_stack_peak` so tare
+   calibration stays free of conversion overhead.
 
 #### 4.4. Atomic Execution Context Tracking and Fault Attribution
 
@@ -595,8 +600,8 @@ and adds no third-party crates beyond those declared in
 | VC-7.1    | FR-7        | `libtest` | `control_rs_ets::server::tests::test_server_discovery`                                     | Target info telemetry emits protocol version, board ID, clock frequency, and FPU capabilities; FR-7 holds iff all conditions hold                                                                                                                                                        |
 | VC-7.2    | FR-7        | `libtest` | `control_rs_ets::server::tests::test_server_ok_to_reset`                                   | Cooperative reset command triggers target reset sequence                                                                                                                                                                                                                                 |
 | VC-7.3    | FR-7        | `libtest` | `control_rs_ets::server::tests::test_server_exit`                                          | Exit routine closes communications before invoking target exit hook                                                                                                                                                                                                                      |
-| VC-8.1   | NFR-1       | `libtest` | `control_rs_ets::server::tests::test_server_run_test`                                      | Indirect case dispatch via function pointer introduces low latency                                                                                                                                                                                                                       |
-| VC-9.1   | NFR-2       | `libtest` | `control_rs_ets::server::tests::log_timestamps_are_in_nanoseconds`                         | Diagnostic error logs and execution metrics derive timestamps and durations with nanosecond resolution                                                                                                                                                                                   |
+| VC-8.1    | NFR-1       | `libtest` | `control_rs_ets::server::tests::test_server_run_test`                                      | Indirect case dispatch via function pointer introduces low latency                                                                                                                                                                                                                       |
+| VC-9.1    | NFR-2       | `libtest` | `control_rs_ets::server::tests::log_timestamps_are_in_nanoseconds`                         | Diagnostic error logs and execution metrics derive timestamps and durations with nanosecond resolution                                                                                                                                                                                   |
 | VC-10.1   | NFR-3       | `libtest` | `control_rs_ets::util::tests::the_buffer_writer_fills_its_buffer_exactly_and_refuses_more` | Formatting and logging operate with zero dynamic heap allocations on hot path                                                                                                                                                                                                            |
 | VC-11.1   | C-1         | `gate`    | `build`                                                                                    | `control-rs-ets` compiles cleanly for bare-metal targets under `#![no_std]`                                                                                                                                                                                                              |
 | VC-12.1   | C-2         | `libtest` | `control_rs_ets::tests::test_flash_descriptor_sizes`                                       | Descriptors and runtime state structures reside within bounded memory footprints                                                                                                                                                                                                         |
@@ -664,11 +669,13 @@ heap allocation.*
 
 ### 10. Revision History
 
-| Revision | Date              | Author                               | Description                                                                                                                                                                 |
-|:---------|:------------------|:-------------------------------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 1.0      | November 10, 2026 | @MitchellDScott                      | Initial component design doc extracted from lead subsystem architecture.                                                                                                    |
-| 2.0 | November 27, 2026 | @MitchellDScott, Antigravity, Gemini 4 Argon (Medium), Gemini 4 Argon (High) | Rename Platform to BoardInfo, wrap HostComms in FramedComms<C>, align crash handlers and profiling brackets, and add IEEE references. Affects C-1, C-2, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, NFR-1, NFR-2, NFR-3. |
-| 2.1 | November 27, 2026 | @MitchellDScott, Gemini 4 Argon (High) | Renumber requirements and verification conditions contiguously. |
+| Revision | Date              | Author                                                                       | Description                                                                                                                                                                                                            |
+|:---------|:------------------|:-----------------------------------------------------------------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 1.0      | November 10, 2026 | @MitchellDScott                                                              | Initial component design doc extracted from lead subsystem architecture.                                                                                                                                               |
+| 2.0      | November 27, 2026 | @MitchellDScott, Antigravity, Gemini 4 Argon (Medium), Gemini 4 Argon (High) | Rename Platform to BoardInfo, wrap HostComms in FramedComms<C>, align crash handlers and profiling brackets, and add IEEE references. Affects C-1, C-2, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, NFR-1, NFR-2, NFR-3. |
+| 2.1      | November 27, 2026 | @MitchellDScott, Gemini 4 Argon (High)                                       | Renumber requirements and verification conditions contiguously.                                                                                                                                                        |
+| 2.2      | December 2, 2026  | @MitchellDScott, Gemini 4 Carbon (Medium)                                    | Sync profiling sequence diagram and tare bracket with sample_raw and post-scan elapsed_nanos conversion.                                                                                                               |
+| 3.0 | December 2, 2026 | @MitchellDScott, Gemini 4 Carbon (Medium) | Format the `RunningTest` profiling dispatch code sample in Section 4.3. |
 
 ---
 

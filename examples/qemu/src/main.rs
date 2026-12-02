@@ -18,10 +18,6 @@ use core::sync::atomic::AtomicU32;
 #[cfg(all(target_arch = "arm", target_has_atomic = "8"))]
 use core::sync::atomic::Ordering;
 
-/// Sentinel byte (`0x04` EOT) sent by the host harness after all commands to
-/// request a clean `Server::exit()` shutdown on QEMU.
-const QEMU_EOF_BYTE: u8 = 0x04;
-
 #[cfg(target_arch = "arm")]
 static MILLISECONDS: AtomicU32 = AtomicU32::new(0);
 
@@ -32,22 +28,11 @@ fn SysTick() {
 }
 
 /// Emulated UART transport for QEMU `mps2-an500` (CMSDK UART0 at `0x4000_4000`)
-/// and QEMU RISC-V `virt` (16550A UART0 at `0x1000_0000`).
-pub struct QemuComms {
-    in_frame_remaining: usize,
-    len_hi: Option<u8>,
-    sync_state: u8,
-}
+/// and QEMU RISC-V `virt` (16550A UART0 at `0x1000_0000`). `close` ends the
+/// emulator, so a host `Command::TryReset` terminates the run.
+pub struct QemuComms;
 
 impl QemuComms {
-    const fn new() -> Self {
-        Self {
-            in_frame_remaining: 0,
-            len_hi: None,
-            sync_state: 0,
-        }
-    }
-
     fn init_uart() {
         #[cfg(target_arch = "arm")]
         unsafe {
@@ -127,42 +112,6 @@ impl QemuComms {
             }
         }
     }
-
-    /// Tracks frame boundaries so `QEMU_EOF_BYTE` (`0x04`) outside a frame
-    /// signals clean session termination (`Err(())` -> `server.exit()`).
-    fn observe_rx_byte(&mut self, b: u8) -> Result<u8, ()> {
-        if self.in_frame_remaining > 0 {
-            self.in_frame_remaining = self.in_frame_remaining.saturating_sub(1);
-            return Ok(b);
-        }
-        match self.sync_state {
-            0 => {
-                if b == QEMU_EOF_BYTE {
-                    return Err(());
-                }
-                if b == 0xAA {
-                    self.sync_state = 1;
-                }
-            }
-            1 => {
-                self.sync_state = if b == 0x55 { 2 } else { 0 };
-            }
-            2 => {
-                self.len_hi = Some(b);
-                self.sync_state = 3;
-            }
-            _ => {
-                let hi = u16::from(self.len_hi.take().unwrap_or(0));
-                let payload_len = usize::from((hi << 8) | u16::from(b));
-                if (1..=512).contains(&payload_len) {
-                    // payload + 2 CRC bytes
-                    self.in_frame_remaining = payload_len.saturating_add(2);
-                }
-                self.sync_state = 0;
-            }
-        }
-        Ok(b)
-    }
 }
 
 impl HostComms for QemuComms {
@@ -182,15 +131,12 @@ impl HostComms for QemuComms {
 
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, ()> {
         let mut count = 0_usize;
-        while count < buf.len() {
-            let Some(raw) = Self::try_read_byte() else {
+        for slot in buf.iter_mut() {
+            let Some(b) = Self::try_read_byte() else {
                 break;
             };
-            let checked = self.observe_rx_byte(raw)?;
-            if let Some(slot) = buf.get_mut(count) {
-                *slot = checked;
-                count = count.saturating_add(1);
-            }
+            *slot = b;
+            count = count.saturating_add(1);
         }
         Ok(count)
     }
@@ -326,5 +272,5 @@ fn setup() -> Context<QemuComms, TargetProfiler> {
         (prof, info)
     };
 
-    Context::new(QemuComms::new(), profiler, board_info)
+    Context::new(QemuComms, profiler, board_info)
 }

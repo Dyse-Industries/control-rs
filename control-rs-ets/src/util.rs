@@ -161,10 +161,12 @@ pub unsafe fn get_suites(
 /// struct ResettingProfiler;
 /// impl CPUProfiler for ResettingProfiler {
 ///     type Cycles = u64;
+///     type Timestamp = u64;
+///     fn elapsed_nanos(&self, _t0: u64, _t1: u64) -> u64 { 0 }
 ///     fn get_cycles(&self) -> u64 { 0 }
-///     fn get_nanos(&self) -> u64 { 0 }
 ///     fn get_sp(&self) -> usize { 0 }
 ///     fn get_stack_end(&self) -> usize { 0 }
+///     fn read_timestamp(&self) -> u64 { 0 }
 ///     fn reset(&self) -> ! { panic!("System Reset Triggered!") }
 /// }
 ///
@@ -269,10 +271,12 @@ pub unsafe fn handle_failure<C: HostComms, P: CPUProfiler>(
 /// struct ResettingProfiler;
 /// impl CPUProfiler for ResettingProfiler {
 ///     type Cycles = u64;
+///     type Timestamp = u64;
+///     fn elapsed_nanos(&self, _t0: u64, _t1: u64) -> u64 { 0 }
 ///     fn get_cycles(&self) -> u64 { 0 }
-///     fn get_nanos(&self) -> u64 { 0 }
 ///     fn get_sp(&self) -> usize { 0 }
 ///     fn get_stack_end(&self) -> usize { 0 }
+///     fn read_timestamp(&self) -> u64 { 0 }
 ///     fn reset(&self) -> ! { panic!("System Reset Triggered!") }
 /// }
 ///
@@ -300,86 +304,9 @@ pub unsafe fn handle_exception<C: HostComms, P: CPUProfiler>(
 
 #[cfg(test)]
 mod tests {
-    use std::vec::Vec;
-
     use super::*;
-    use crate::comms::{FrameEncoder, FrameReader};
     use crate::server::BoardInfo;
-
-    struct ResetMockProfiler;
-
-    struct ByteMockComms {
-        rx: Vec<u8>,
-        tx: Vec<u8>,
-    }
-
-    type PayloadList = Vec<Vec<u8>>;
-
-    impl CPUProfiler for ResetMockProfiler {
-        type Cycles = u64;
-
-        fn exit(&self) -> ! {
-            panic!("exit");
-        }
-        fn get_cycles(&self) -> u64 {
-            0
-        }
-        fn get_nanos(&self) -> u64 {
-            0
-        }
-        fn get_sp(&self) -> usize {
-            0
-        }
-        fn get_stack_end(&self) -> usize {
-            0
-        }
-        fn reset(&self) -> ! {
-            panic!("reset");
-        }
-    }
-
-    impl ByteMockComms {
-        fn with_commands(cmds: &[Command]) -> Self {
-            let mut rx = Vec::new();
-            for cmd in cmds {
-                let mut buf = [0u8; 64];
-                let n = FrameEncoder::frame_command(cmd, &mut buf).unwrap();
-                rx.extend_from_slice(buf.get(..n).unwrap_or(&[]));
-            }
-            Self { rx, tx: Vec::new() }
-        }
-
-        fn decode_payloads(&self) -> PayloadList {
-            let mut reader = FrameReader::new();
-            let mut out = Vec::new();
-            for &b in &self.tx {
-                if let Some(p) = reader.handle_byte(b) {
-                    out.push(p.to_vec());
-                }
-            }
-            out
-        }
-    }
-
-    impl HostComms for ByteMockComms {
-        type Error = &'static str;
-        fn flush(&mut self) -> Result<(), Self::Error> {
-            Ok(())
-        }
-        fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
-            let n = self.rx.len().min(buf.len());
-            if let (Some(dst), Some(src)) = (buf.get_mut(..n), self.rx.get(..n))
-            {
-                dst.copy_from_slice(src);
-            }
-            self.rx.drain(..n);
-            Ok(n)
-        }
-        fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
-            self.tx.extend_from_slice(bytes);
-            Ok(())
-        }
-    }
+    use crate::test_support::{MockComms, ScriptedProfiler};
 
     const fn dummy_board() -> BoardInfo {
         BoardInfo {
@@ -435,8 +362,9 @@ mod tests {
 
     #[test]
     fn test_handle_failure_comms_disabled() {
-        let comms = ByteMockComms::with_commands(&[]);
-        let mut context = Context::new(comms, ResetMockProfiler, dummy_board());
+        let comms = MockComms::with_commands(&[]);
+        let mut context =
+            Context::new(comms, ScriptedProfiler::default(), dummy_board());
         let res =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
                 handle_failure(&mut context, "panic msg", "file.rs", 42, false);
@@ -448,15 +376,16 @@ mod tests {
     fn test_handle_failure_comms_idle() {
         CURRENT_SUITE.set_idle();
         CURRENT_TEST.set_idle();
-        let comms = ByteMockComms::with_commands(&[Command::TryReset]);
-        let mut context = Context::new(comms, ResetMockProfiler, dummy_board());
+        let comms = MockComms::with_commands(&[Command::TryReset]);
+        let mut context =
+            Context::new(comms, ScriptedProfiler::default(), dummy_board());
         let res =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
                 handle_failure(&mut context, "panic msg", "file.rs", 42, true);
             }));
         assert!(res.is_err());
 
-        let payloads = context.comms.inner().decode_payloads();
+        let payloads = context.comms.inner().decoded_payloads();
         assert_eq!(payloads.len(), 1);
         let t: Telemetry<'_> =
             postcard::from_bytes(payloads.first().unwrap()).unwrap();
@@ -474,15 +403,16 @@ mod tests {
     fn test_handle_failure_comms_active() {
         CURRENT_SUITE.set_active(1);
         CURRENT_TEST.set_active(2);
-        let comms = ByteMockComms::with_commands(&[Command::TryReset]);
-        let mut context = Context::new(comms, ResetMockProfiler, dummy_board());
+        let comms = MockComms::with_commands(&[Command::TryReset]);
+        let mut context =
+            Context::new(comms, ScriptedProfiler::default(), dummy_board());
         let res =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
                 handle_failure(&mut context, "panic msg", "file.rs", 42, true);
             }));
         assert!(res.is_err());
 
-        let payloads = context.comms.inner().decode_payloads();
+        let payloads = context.comms.inner().decoded_payloads();
         assert_eq!(payloads.len(), 2);
         let t0: Telemetry<'_> =
             postcard::from_bytes(payloads.first().unwrap()).unwrap();
@@ -521,8 +451,9 @@ mod tests {
 
     #[test]
     fn test_handle_exception_fn() {
-        let comms = ByteMockComms::with_commands(&[]);
-        let mut context = Context::new(comms, ResetMockProfiler, dummy_board());
+        let comms = MockComms::with_commands(&[]);
+        let mut context =
+            Context::new(comms, ScriptedProfiler::default(), dummy_board());
         let res =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
                 handle_exception(&mut context, "fault msg", false);

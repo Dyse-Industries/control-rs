@@ -114,25 +114,19 @@ record and its status.
 
 [ConOps](ets/ConOps.md)
 
-| Design                                                     | Status | Implementation                     |
-|:-----------------------------------------------------------|:-------|:-----------------------------------|
-| [Embedded Test Server](ets/embedded-test-server-design.md) | Draft  | `control-rs-ets/` (Lead Subsystem) |
-| [ETS Executive](ets/ets-executive-design.md)               | Draft  | `control-rs-ets/src/server.rs`     |
-| [`HostComms`](ets/host-comm-design.md)                     | Draft  | `control-rs-ets/src/comms.rs`      |
-| [`CPUProfiler`](ets/cpu-profiler-design.md)                | Draft  | `control-rs-ets/src/profiler.rs`   |
-| [Exportable Test Suites](ets/test-suite-design.md)         | Draft  | `control-rs-ets/`                  |
+| Design                                                     | Status  | Implementation                     |
+|:-----------------------------------------------------------|:--------|:-----------------------------------|
+| [Embedded Test Server](ets/embedded-test-server-design.md) | Shipped | `control-rs-ets/` (Lead Subsystem) |
+| [ETS Executive](ets/ets-executive-design.md)               | Shipped | `control-rs-ets/src/server.rs`     |
+| [`HostComms`](ets/host-comm-design.md)                     | Shipped | `control-rs-ets/src/comms.rs`      |
+| [`CPUProfiler`](ets/cpu-profiler-design.md)                | Shipped | `control-rs-ets/src/profiler.rs`   |
+| [Exportable Test Suites](ets/test-suite-design.md)         | Shipped | `control-rs-ets/`                  |
 
 ## macros
 
-| Design                                                                   | Status | Implementation       |
-|:-------------------------------------------------------------------------|:-------|:---------------------|
-| [Procedural Macros for Distributed Test Discovery](ets/macros-design.md) | Draft  | `control-rs-macros/` |
-
-## ets-host
-
-| Design                                          | Status | Implementation         |
-|:------------------------------------------------|:-------|:-----------------------|
-| [Host ETS Library](ets-host/ets-host-design.md) | Stale  | `control-rs-ets-host/` |
+| Design                                                                   | Status  | Implementation       |
+|:-------------------------------------------------------------------------|:--------|:---------------------|
+| [Procedural Macros for Distributed Test Discovery](ets/macros-design.md) | Shipped | `control-rs-macros/` |
 
 ## ci
 

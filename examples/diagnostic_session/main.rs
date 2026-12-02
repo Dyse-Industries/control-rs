@@ -1,28 +1,24 @@
-//! Generic host-side ETS diagnostic session, `--serial` hardware runner,
-//! `--verify` artifact gate, and `--virtual-ets` QEMU runner.
+//! Generic host-side ETS diagnostic session: `--auto` hardware runner and
+//! artifact gate, and `--virtual-ets` QEMU runner.
 //!
 //! Operational modes:
-//! - `--auto [artifact.json]`: Builds the Teensy 4.1 firmware, detects a
-//!   connected `teensy41-ets` USB CDC board (macOS `ioreg` / Linux `sysfs`) to
-//!   run the live diagnostic sweep and record `artifact.json` when present,
-//!   then validates `artifact.json` against recomputed SHA-256 digests and all
-//!   §7 Table A and Table C bounds.
-//! - `--serial <port|auto> [--record <artifact.json>] [--firmware <elf>]`:
-//!   Connects to any live ETS server over a serial/USB CDC port, executes the
-//!   built-in `DIAGNOSTIC_SUITE` (`suite_id = 0`) sweep via
-//!   [`session::DiagnosticSession`], and optionally writes a verified
-//!   `HardwareGateArtifact` JSON with firmware ELF, toolchain, and lockfile
-//!   SHA-256 digests.
-//! - `--verify [artifact.json]`: Recomputes the SHA-256 digests of the compiled
-//!   Teensy 4.1 firmware ELF, toolchain (`rustc --version --verbose`), and
-//!   workspace `Cargo.lock`, and validates the recorded hardware artifact
-//!   against all §7 Table A and Table C bounds.
+//! - `--auto [artifact.json] [--port <path>] [--firmware <elf>]` (default):
+//!   Builds the Teensy 4.1 firmware unless `--firmware` names an ELF. When
+//!   `--port` is given or a `teensy41-ets` USB CDC board is detected (macOS
+//!   `ioreg`, Linux `/dev/serial/by-id`), executes the built-in
+//!   `DIAGNOSTIC_SUITE` (`suite_id = 0`) sweep via
+//!   [`session::DiagnosticSession`] and records `artifact.json`. Then
+//!   validates `artifact.json` against recomputed SHA-256 digests of the
+//!   target firmware sources, host runner sources, and
+//!   `examples/teensy4/Cargo.lock`, and against all §7 Table A and Table C
+//!   bounds.
 //! - `--virtual-ets`: Builds `examples/qemu` across ARM Cortex-M (`mps2-an500`:
 //!   `thumbv7em-none-eabihf`, `thumbv7em-none-eabi`, plus `thumbv6m-none-eabi`
 //!   compile check) and RISC-V (`virt`: `riscv32imac-unknown-none-elf`,
 //!   `riscv64gc-unknown-none-elf`) in default, `diagnostics`-off, and zero-suite
 //!   configurations, drives each image via [`session::DiagnosticSession`] over
-//!   QEMU stdio pipes, and writes `target/ci-artifacts/ets-results.json`.
+//!   QEMU stdio pipes, ends each run with `Command::TryReset`, and writes
+//!   `target/ci-artifacts/ets-results.json`.
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
@@ -34,14 +30,15 @@ use std::time::{Duration, Instant};
 
 use control_rs_ets::comms::{
     Command, MetricReport, PROTOCOL_VERSION, Telemetry, TestState,
+    TestStateChange,
 };
 use control_rs_ets::server::BoardInfo;
 use control_rs_ets::settings::SettingValue;
 use session::{
-    DiagnosticSession, ExpectedDigests, FaultVerdicts, HardwareGateArtifact,
-    OwnedFrame, PayloadList, SessionResult, format_hardware_artifact_json,
-    sha256_file_hex, sha256_hex, spawn_byte_reader,
-    validate_hardware_gate_artifact, verify_golden_suite0_discovery,
+    DiagnosticSession, Digests, FaultVerdicts, HardwareGateArtifact,
+    PayloadList, SessionResult, decode_all, format_sweep_report,
+    spawn_byte_reader, validate_hardware_gate_artifact, validate_spin_sweep,
+    verify_golden_suite0_discovery,
 };
 
 mod session;
@@ -50,132 +47,41 @@ mod session;
 const DEFAULT_ARTIFACT_PATH: &str =
     "examples/teensy4/results/teensy41-ets.json";
 
-/// Command script for the default QEMU build. Each entry pairs a command with
-/// whether its response ends on a `MetricReport`.
+/// Command script for the default QEMU build.
 const DEFAULT_BUILD_SCRIPT: [ScriptStep; 17] = [
     (Command::ListSuites, false),
-    (
-        Command::SetSetting {
-            suite_id: 0,
-            setting_id: 0,
-            value: SettingValue::U32(200),
-        },
-        false,
-    ),
-    (
-        Command::RunExecutable {
-            suite_id: 0,
-            test_id: 0,
-        },
-        true,
-    ),
-    (
-        Command::RunExecutable {
-            suite_id: 0,
-            test_id: 1,
-        },
-        true,
-    ),
-    (
-        Command::RunExecutable {
-            suite_id: 0,
-            test_id: 2,
-        },
-        true,
-    ),
-    (
-        Command::SetSetting {
-            suite_id: 0,
-            setting_id: 0,
-            value: SettingValue::U32(1_500),
-        },
-        false,
-    ),
-    (
-        Command::RunExecutable {
-            suite_id: 0,
-            test_id: 1,
-        },
-        true,
-    ),
-    (
-        Command::SetSetting {
-            suite_id: 0,
-            setting_id: 0,
-            value: SettingValue::U32(2_000_000),
-        },
-        false,
-    ),
-    (
-        Command::RunExecutable {
-            suite_id: 0,
-            test_id: 2,
-        },
-        true,
-    ),
-    (
-        Command::SetSetting {
-            suite_id: 0,
-            setting_id: 1,
-            value: SettingValue::U32(4),
-        },
-        false,
-    ),
-    (
-        Command::RunExecutable {
-            suite_id: 0,
-            test_id: 3,
-        },
-        true,
-    ),
-    (
-        Command::SetSetting {
-            suite_id: 0,
-            setting_id: 1,
-            value: SettingValue::U32(12),
-        },
-        false,
-    ),
-    (
-        Command::RunExecutable {
-            suite_id: 0,
-            test_id: 3,
-        },
-        true,
-    ),
-    (
-        Command::RunExecutable {
-            suite_id: 1,
-            test_id: 0,
-        },
-        true,
-    ),
-    (
-        Command::RunExecutable {
-            suite_id: 1,
-            test_id: 1,
-        },
-        true,
-    ),
-    (
-        Command::RunExecutable {
-            suite_id: 1,
-            test_id: 2,
-        },
-        false,
-    ),
-    (
-        Command::RunExecutable {
-            suite_id: 1,
-            test_id: 3,
-        },
-        true,
-    ),
+    set(0, 0, 200),
+    run(0, 0, true),
+    run(0, 1, true),
+    run(0, 2, true),
+    set(0, 0, 1_500),
+    run(0, 1, true),
+    set(0, 0, 2_000_000),
+    run(0, 2, true),
+    set(0, 1, 4),
+    run(0, 3, true),
+    set(0, 1, 12),
+    run(0, 3, true),
+    run(1, 0, true),
+    run(1, 1, true),
+    run(1, 2, false),
+    run(1, 3, true),
 ];
 
-/// Sentinel byte (`0x04` EOT) instructing `examples/qemu` to exit `Server::run`
-/// and invoke `Server::exit()`.
-const QEMU_EOF_BYTE: u8 = 0x04;
+/// Source files and directories hashed into `firmware_sha256`.
+const FIRMWARE_SOURCE_INPUTS: [&str; 8] = [
+    "control-rs-ets/Cargo.toml",
+    "control-rs-ets/src",
+    "control-rs-macros/Cargo.toml",
+    "control-rs-macros/src",
+    "examples/teensy4/.cargo/config.toml",
+    "examples/teensy4/Cargo.toml",
+    "examples/teensy4/build.rs",
+    "examples/teensy4/src",
+];
+
+/// Source directory hashed into `host_runner_sha256`.
+const HOST_RUNNER_SOURCE_INPUTS: [&str; 1] = ["examples/diagnostic_session"];
 
 /// Emulated targets executed under QEMU during `--virtual-ets`.
 const QEMU_TARGETS: [&str; 4] = [
@@ -199,42 +105,242 @@ const TEENSY41_BOARD: BoardInfo = BoardInfo {
 const TEENSY41_FIRMWARE_BIN: &str =
     "examples/teensy4/target/thumbv7em-none-eabihf/release/teensy4";
 
-/// Expected Teensy 4.1 ETS USB product ID (`0x0483` = `1155`).
-#[cfg(any(target_os = "macos", test))]
-const TEENSY41_USB_PID_DEC: &str = "1155";
-#[cfg(any(target_os = "linux", test))]
-const TEENSY41_USB_PID_HEX: &str = "0483";
+/// Tracked lockfile path for the Teensy 4.1 firmware workspace.
+const TEENSY41_LOCKFILE_PATH: &str = "examples/teensy4/Cargo.lock";
 
-/// Expected Teensy 4.1 ETS USB product string (`examples/teensy4/src/main.rs`).
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+/// Teensy 4.1 ETS USB product string (`examples/teensy4/src/main.rs`).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const TEENSY41_USB_PRODUCT: &str = "teensy41-ets";
-
-/// Expected Teensy 4.1 ETS USB vendor ID (`0x16c0` = `5824`).
-#[cfg(any(target_os = "macos", test))]
-const TEENSY41_USB_VID_DEC: &str = "5824";
-#[cfg(any(target_os = "linux", test))]
-const TEENSY41_USB_VID_HEX: &str = "16c0";
 
 /// Output path for the virtual-ets JSON summary artifact.
 const VIRTUAL_ETS_ARTIFACT_PATH: &str = "target/ci-artifacts/ets-results.json";
 
+/// POSIX relative path paired with its host filesystem path.
+type KeyedPath = (String, PathBuf);
+
 /// One scripted command and whether its response ends on a `MetricReport`.
 type ScriptStep = (Command, bool);
+
+/// Executable name and its leading arguments.
+type ToolArgs = (&'static str, &'static [&'static str]);
 
 /// Serial-backed host diagnostic session.
 type SerialSession = DiagnosticSession<File>;
 
-/// Recomputed SHA-256 verification digests `(firmware, toolchain, lockfile)`.
-struct ComputedDigests {
-    firmware: String,
-    lockfile: String,
-    toolchain: String,
+/// Parsed `--auto` options.
+struct AutoArgs {
+    artifact: PathBuf,
+    firmware: Option<PathBuf>,
+    port: Option<String>,
 }
 
-/// Captured frames and raw payloads from one QEMU session.
-struct QemuCapture {
-    frames: Vec<OwnedFrame>,
-    raw_payloads: PayloadList,
+fn build_qemu_elf(
+    target: &str,
+    feature_args: &[&str],
+) -> SessionResult<PathBuf> {
+    let mut args = vec![
+        "build",
+        "--offline",
+        "--locked",
+        "--release",
+        "--target",
+        target,
+    ];
+    args.extend_from_slice(feature_args);
+    let status = ProcessCommand::new("cargo")
+        .current_dir("examples/qemu")
+        .args(&args)
+        .env("CARGO_INCREMENTAL", "0")
+        .env_remove("CARGO_TARGET_DIR")
+        .status()
+        .map_err(|e| {
+            format!("failed to build examples/qemu ({target}): {e}")
+        })?;
+    if !status.success() {
+        return Err(format!(
+            "examples/qemu build failed for {target} with args {feature_args:?}"
+        ));
+    }
+    Ok(PathBuf::from(format!(
+        "examples/qemu/target/{target}/release/qemu-ets"
+    )))
+}
+
+fn check_diagnostics_off_build(target: &str) -> SessionResult<()> {
+    let elf = build_qemu_elf(
+        target,
+        &["--no-default-features", "--features", "user-suites"],
+    )?;
+    let payloads = run_qemu_command_script(
+        target,
+        &elf,
+        &[(Command::ListSuites, false), run(0, 3, true)],
+    )?;
+    let suite0_is_user = decode_all(&payloads)?.iter().any(|t| {
+        matches!(t, Telemetry::SuiteInfo(s) if s.suite_id == 0 && s.name == "qemu_ets_suite")
+    });
+    if !suite0_is_user {
+        return Err(format!(
+            "diagnostics-off build on {target} did not place qemu_ets_suite at suite_id=0"
+        ));
+    }
+    Ok(())
+}
+
+fn check_zero_suite_build(target: &str) -> SessionResult<()> {
+    let elf = build_qemu_elf(
+        target,
+        &["--no-default-features", "--features", "diagnostics"],
+    )?;
+    let payloads =
+        run_qemu_command_script(target, &elf, &[(Command::ListSuites, false)])?;
+    let suite_count = decode_all(&payloads)?
+        .iter()
+        .filter(|t| matches!(t, Telemetry::SuiteInfo(_)))
+        .count();
+    if suite_count != 1 {
+        return Err(format!(
+            "zero-suite build on {target} reported {suite_count} suites (expected 1)"
+        ));
+    }
+    Ok(())
+}
+
+/// Collects regular source files beneath `path`, skipping hidden entries and
+/// `.bk` backup files during directory traversal.
+fn collect_source_files(
+    path: &Path,
+    files: &mut Vec<PathBuf>,
+) -> SessionResult<()> {
+    let meta = fs::metadata(path)
+        .map_err(|e| format!("failed to stat '{}': {e}", path.display()))?;
+    if meta.is_file() {
+        files.push(path.to_path_buf());
+        return Ok(());
+    }
+    for entry in fs::read_dir(path)
+        .map_err(|e| format!("failed to read '{}': {e}", path.display()))?
+    {
+        let child = entry
+            .map_err(|e| {
+                format!("directory entry error in '{}': {e}", path.display())
+            })?
+            .path();
+        let name = child
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let is_backup = child
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("bk"));
+        if name.starts_with('.') || is_backup {
+            continue;
+        }
+        collect_source_files(&child, files)?;
+    }
+    Ok(())
+}
+
+/// Reports whether `frame` ends the target's response to `cmd`.
+const fn completes(
+    cmd: &Command,
+    wait_metric: bool,
+    frame: &Telemetry<'_>,
+) -> bool {
+    match cmd {
+        Command::ListSuites => matches!(frame, Telemetry::DiscoveryComplete),
+        Command::SetSetting { .. } => {
+            matches!(frame, Telemetry::SettingInfo(_))
+        }
+        Command::RunExecutable { .. } if wait_metric => {
+            matches!(frame, Telemetry::MetricReport(_))
+        }
+        Command::RunExecutable { .. } => matches!(
+            frame,
+            Telemetry::TestStateChange(TestStateChange {
+                state: TestState::Passed | TestState::Failed,
+                ..
+            })
+        ),
+        Command::TryReset => false,
+    }
+}
+
+/// Recomputes the target firmware source, host runner source, and target
+/// lockfile SHA-256 digests.
+fn compute_digests() -> SessionResult<Digests> {
+    let lockfile_raw =
+        fs::read(Path::new(TEENSY41_LOCKFILE_PATH)).map_err(|e| {
+            format!("failed to read '{TEENSY41_LOCKFILE_PATH}': {e}")
+        })?;
+    Ok(Digests {
+        firmware: hash_source_tree(&FIRMWARE_SOURCE_INPUTS)?,
+        host_runner: hash_source_tree(&HOST_RUNNER_SOURCE_INPUTS)?,
+        lockfile: sha256_hex(&normalize_lf(&lockfile_raw))?,
+    })
+}
+
+fn configure_serial_raw(port: &str) -> SessionResult<()> {
+    let flag = if cfg!(target_os = "macos") {
+        "-f"
+    } else {
+        "-F"
+    };
+    let status = ProcessCommand::new("stty")
+        .args([flag, port, "raw", "-echo", "-echoe", "-echok", "clocal"])
+        .status()
+        .map_err(|e| format!("failed to invoke stty on '{port}': {e}"))?;
+    if !status.success() {
+        return Err(format!("stty raw configuration failed for '{port}'"));
+    }
+    Ok(())
+}
+
+fn detect_teensy_port() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = ProcessCommand::new("ioreg")
+            .args(["-r", "-n", TEENSY41_USB_PRODUCT, "-l", "-w0"])
+            .output()
+            .ok()?;
+        ioreg_callout(&String::from_utf8_lossy(&out.stdout))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        fs::read_dir("/dev/serial/by-id")
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| p.to_string_lossy().contains(TEENSY41_USB_PRODUCT))
+            .map(|p| p.display().to_string())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Runs `commands` on a spawned QEMU child, then sends `Command::TryReset`,
+/// which ends the emulator through `QemuComms::close`.
+fn drive_qemu(
+    child: &mut Child,
+    commands: &[ScriptStep],
+) -> SessionResult<PayloadList> {
+    let stdin = child.stdin.take().ok_or("missing QEMU stdin")?;
+    let stdout = child.stdout.take().ok_or("missing QEMU stdout")?;
+    let mut session = DiagnosticSession::new(
+        spawn_byte_reader(stdout),
+        stdin,
+        SESSION_READ_TIMEOUT,
+    );
+    session.wait_for_byte(b'\n')?;
+    for (cmd, wait_metric) in commands {
+        session.send_command(cmd)?;
+        session
+            .read_until(|t| completes(cmd, *wait_metric, t).then_some(()))?;
+    }
+    session.send_command(&Command::TryReset)?;
+    Ok(session.into_payloads())
 }
 
 fn ensure_teensy_firmware_built() -> SessionResult<PathBuf> {
@@ -244,6 +350,7 @@ fn ensure_teensy_firmware_built() -> SessionResult<PathBuf> {
         .args([
             "build",
             "--offline",
+            "--locked",
             "--target",
             "thumbv7em-none-eabihf",
             "--release",
@@ -266,85 +373,77 @@ fn ensure_teensy_firmware_built() -> SessionResult<PathBuf> {
     Ok(fw_path)
 }
 
-fn compute_digests_for_firmware(
-    fw_path: &Path,
-) -> SessionResult<ComputedDigests> {
-    let firmware = sha256_file_hex(fw_path)?;
-    let rustc_out = ProcessCommand::new("rustc")
-        .args(["--version", "--verbose"])
-        .output()
-        .map_err(|e| format!("failed to run rustc --version --verbose: {e}"))?;
-    if !rustc_out.status.success() {
-        return Err("rustc --version --verbose exited non-zero".to_string());
+/// Computes a deterministic SHA-256 digest across sorted POSIX relative paths
+/// and LF-normalized file contents.
+fn hash_source_tree(inputs: &[&str]) -> SessionResult<String> {
+    let mut files = Vec::new();
+    for &entry in inputs {
+        collect_source_files(Path::new(entry), &mut files)?;
     }
-    let toolchain = sha256_hex(&rustc_out.stdout);
-    let lockfile = sha256_file_hex(Path::new("Cargo.lock"))?;
-    Ok(ComputedDigests {
-        firmware,
-        lockfile,
-        toolchain,
-    })
+    let mut keyed: Vec<KeyedPath> =
+        files.into_iter().map(|p| (posix_rel_path(&p), p)).collect();
+    keyed.sort_by(|(a, _), (b, _)| a.cmp(b));
+    keyed.dedup_by(|(a, _), (b, _)| a == b);
+
+    let mut canonical = Vec::new();
+    for (rel, path) in keyed {
+        let raw = fs::read(&path)
+            .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+        let norm = normalize_lf(&raw);
+        canonical.extend_from_slice(rel.as_bytes());
+        canonical.push(0);
+        canonical.extend_from_slice(norm.len().to_string().as_bytes());
+        canonical.push(0);
+        canonical.extend_from_slice(&norm);
+        canonical.push(0);
+    }
+    sha256_hex(&canonical)
 }
 
-fn configure_serial_raw(port: &str) -> SessionResult<()> {
-    let flag = if cfg!(target_os = "macos") {
-        "-f"
-    } else {
-        "-F"
-    };
-    let status = ProcessCommand::new("stty")
-        .args([flag, port, "raw", "-echo", "-echoe", "-echok", "clocal"])
-        .status()
-        .map_err(|e| format!("failed to invoke stty on '{port}': {e}"))?;
-    if !status.success() {
-        return Err(format!("stty raw configuration failed for '{port}'"));
-    }
-    Ok(())
+/// Returns the first `IOCalloutDevice` path in `ioreg -l` output.
+#[cfg(any(target_os = "macos", test))]
+fn ioreg_callout(ioreg: &str) -> Option<String> {
+    ioreg
+        .lines()
+        .find_map(|l| l.split_once("\"IOCalloutDevice\" = "))
+        .map(|(_, v)| v.trim().trim_matches('"').to_string())
 }
 
-fn write_recorded_artifact(
-    out_path: &Path,
-    firmware_path: Option<&Path>,
-    sweep: session::DiagnosticSweep,
-    fault_verdicts: FaultVerdicts,
-) -> SessionResult<()> {
-    let fw = match firmware_path {
-        Some(p) => p.to_path_buf(),
-        None => ensure_teensy_firmware_built()?,
-    };
-    let digests = compute_digests_for_firmware(&fw)?;
-    let artifact = HardwareGateArtifact {
-        board_id: sweep.board.board_id,
-        core_clock_hz: sweep.board.core_clock_hz,
-        discovery_elapsed_ns: sweep.discovery_elapsed_ns,
-        discovery_record_count: sweep.discovery_record_count,
-        fault_verdicts,
-        firmware_bin_sha256: digests.firmware,
-        fpu_flags: sweep.board.fpu_flags,
-        lockfile_sha256: digests.lockfile,
-        recurse_samples: sweep.recurse_samples,
-        setting_echo_ok: sweep.setting_echo_ok,
-        spin_samples: sweep.spin_samples,
-        spin_unmasked_samples: sweep.spin_unmasked_samples,
-        stream_records: 0,
-        stream_sequence_gaps: 0,
-        suite0_golden_match: sweep.suite0_golden_match,
-        tare_cycles: sweep.tare_cycles,
-        tare_time_ns: sweep.tare_time_ns,
-        toolchain_sha256: digests.toolchain,
-        type_mismatch_rejected: sweep.type_mismatch_rejected,
-    };
-    if let Some(parent) = out_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            format!("failed to create directory '{}': {e}", parent.display())
-        })?;
+fn main() {
+    if let Err(err) = run_cli() {
+        eprintln!("diagnostic_session failed: {err}");
+        std::process::exit(1);
     }
-    let json = format_hardware_artifact_json(&artifact);
-    fs::write(out_path, json).map_err(|e| {
-        format!("failed to write '{}': {e}", out_path.display())
-    })?;
-    println!("Recorded hardware artifact to '{}'", out_path.display());
-    Ok(())
+}
+
+/// `MetricReport`s of diagnostic suite case `test_id` in arrival order.
+fn metrics<'a>(
+    frames: &'a [Telemetry<'_>],
+    test_id: u16,
+) -> Vec<&'a MetricReport> {
+    frames
+        .iter()
+        .filter_map(|t| match t {
+            Telemetry::MetricReport(m)
+                if m.suite_id == 0 && m.test_id == test_id =>
+            {
+                Some(m)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Converts `\r\n` sequences to `\n` for cross-platform digest stability.
+fn normalize_lf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\r' && bytes.get(i.saturating_add(1)) == Some(&b'\n') {
+            continue;
+        }
+        out.push(b);
+    }
+    out
 }
 
 fn open_serial_session(port: &str) -> SessionResult<SerialSession> {
@@ -361,6 +460,40 @@ fn open_serial_session(port: &str) -> SessionResult<SerialSession> {
         .map_err(|e| format!("failed to clone serial port handle: {e}"))?;
     let rx = spawn_byte_reader(reader);
     Ok(DiagnosticSession::new(rx, writer, SESSION_READ_TIMEOUT))
+}
+
+fn parse_auto_args(args: &[String]) -> SessionResult<AutoArgs> {
+    let mut parsed = AutoArgs {
+        artifact: PathBuf::from(DEFAULT_ARTIFACT_PATH),
+        firmware: None,
+        port: None,
+    };
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--port" => {
+                parsed.port = Some(
+                    it.next().ok_or("missing path after `--port`")?.clone(),
+                );
+            }
+            "--firmware" => {
+                let elf = it.next().ok_or("missing path after `--firmware`")?;
+                parsed.firmware = Some(PathBuf::from(elf));
+            }
+            flag if flag.starts_with("--") => {
+                return Err(format!("unrecognized `--auto` option '{flag}'"));
+            }
+            path => parsed.artifact = PathBuf::from(path),
+        }
+    }
+    Ok(parsed)
+}
+
+fn posix_rel_path(path: &Path) -> String {
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn reconnect_serial_session(port: &str) -> SessionResult<SerialSession> {
@@ -380,10 +513,128 @@ fn reconnect_serial_session(port: &str) -> SessionResult<SerialSession> {
     }
 }
 
+/// `RunExecutable` step; `metric` marks a response that ends on a `MetricReport`.
+const fn run(suite_id: u16, test_id: u16, metric: bool) -> ScriptStep {
+    (Command::RunExecutable { suite_id, test_id }, metric)
+}
+
+fn run_auto(args: &AutoArgs) -> SessionResult<()> {
+    match &args.firmware {
+        Some(p) if !p.exists() => {
+            return Err(format!(
+                "firmware binary missing at '{}'",
+                p.display()
+            ));
+        }
+        Some(_) => {}
+        None => {
+            let _ = ensure_teensy_firmware_built()?;
+        }
+    }
+    let digests = compute_digests()?;
+    if let Some(port) = args.port.clone().or_else(detect_teensy_port) {
+        println!("Running live diagnostic sweep on '{port}'...");
+        run_serial_session(&port, &args.artifact, &digests)?;
+    } else {
+        println!(
+            "No Teensy 4.1 ETS detected; verifying committed artifact '{}'",
+            args.artifact.display()
+        );
+    }
+    let artifact = validate_hardware_gate_artifact(
+        &args.artifact,
+        &digests,
+        TEENSY41_BOARD,
+    )?;
+    println!(
+        "Verified '{}' (board_id={:#06x}, clock={} Hz, fpu={:#04b}, discovery={} records in {} ns)",
+        args.artifact.display(),
+        artifact.sweep.board_id,
+        artifact.sweep.core_clock_hz,
+        artifact.sweep.fpu_flags,
+        artifact.sweep.discovery_record_count,
+        artifact.sweep.discovery_elapsed_ns
+    );
+    Ok(())
+}
+
+fn run_cli() -> SessionResult<()> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        None => run_auto(&parse_auto_args(&[])?),
+        Some("--auto") => {
+            run_auto(&parse_auto_args(args.get(1..).unwrap_or(&[]))?)
+        }
+        Some("--virtual-ets") => run_virtual_ets(),
+        Some(other) => Err(format!(
+            "unrecognized option '{other}'; expected `--auto [path] [--port <path>] [--firmware <elf>]` or `--virtual-ets`"
+        )),
+    }
+}
+
+fn run_one_virtual_target(target: &str) -> SessionResult<usize> {
+    check_zero_suite_build(target)?;
+    check_diagnostics_off_build(target)?;
+
+    let elf = build_qemu_elf(target, &[])?;
+    let payloads =
+        run_qemu_command_script(target, &elf, &DEFAULT_BUILD_SCRIPT)?;
+    let frames = decode_all(&payloads)?;
+    verify_default_target_frames(target, &frames)?;
+
+    let passed_count = frames
+        .iter()
+        .filter(|t| {
+            matches!(
+                t,
+                Telemetry::TestStateChange(TestStateChange {
+                    state: TestState::Passed,
+                    ..
+                })
+            )
+        })
+        .count();
+    let expected_runs = DEFAULT_BUILD_SCRIPT
+        .iter()
+        .filter(|(cmd, _)| matches!(cmd, Command::RunExecutable { .. }))
+        .count();
+    if passed_count != expected_runs {
+        return Err(format!(
+            "expected {expected_runs} Passed cases on {target}, got {passed_count}"
+        ));
+    }
+    println!(
+        "virtual-ets [{target}]: PASS (protocol=v{PROTOCOL_VERSION}, {passed_count} cases passed)"
+    );
+    Ok(passed_count)
+}
+
+fn run_qemu_command_script(
+    target: &str,
+    elf: &Path,
+    commands: &[ScriptStep],
+) -> SessionResult<PayloadList> {
+    let mut child = spawn_qemu_for_target(target, elf)?;
+    let result = drive_qemu(&mut child, commands);
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child
+        .wait()
+        .map_err(|e| format!("failed waiting for QEMU exit ({target}): {e}"))?;
+    let payloads = result?;
+    if !status.success() {
+        return Err(format!(
+            "QEMU exited with non-zero status {status} on {target}"
+        ));
+    }
+    Ok(payloads)
+}
+
 fn run_serial_session(
     port: &str,
-    record_path: Option<&Path>,
-    firmware_path: Option<&Path>,
+    artifact_path: &Path,
+    digests: &Digests,
 ) -> SessionResult<()> {
     if cfg!(target_os = "macos") && port.starts_with("/dev/tty.") {
         eprintln!(
@@ -392,6 +643,14 @@ fn run_serial_session(
     }
     let mut session = open_serial_session(port)?;
     let sweep = session.run_diagnostic_sweep()?;
+    print!("{}", format_sweep_report(&sweep));
+    if sweep.tare_stack_peak > 8 {
+        return Err(format!(
+            "tare stack_peak={} B exceeds 8 B leaf prologue bound",
+            sweep.tare_stack_peak
+        ));
+    }
+    validate_spin_sweep(&sweep.spin_samples, &sweep.spin_unmasked_samples)?;
 
     let fault_verdicts = if sweep.suite0_test_count >= 6 {
         let panic_captured = session.run_fault_case(0, 4)?;
@@ -410,541 +669,25 @@ fn run_serial_session(
     };
 
     println!(
-        "Serial diagnostic sweep PASS on '{port}': board_id={:#06x}, clock={} Hz, fpu={:#04b}, tare={} cyc / {} ns, discovery={} records in {} ns, faults=(panic={}, exception={})",
-        sweep.board.board_id,
-        sweep.board.core_clock_hz,
-        sweep.board.fpu_flags,
+        "Serial diagnostic sweep PASS on '{port}': board_id={:#06x}, clock={} Hz, fpu={:#04b}, tare={} cyc / {} ns / {} B, discovery={} records in {} ns, faults=(panic={}, exception={})",
+        sweep.board_id,
+        sweep.core_clock_hz,
+        sweep.fpu_flags,
         sweep.tare_cycles,
         sweep.tare_time_ns,
+        sweep.tare_stack_peak,
         sweep.discovery_record_count,
         sweep.discovery_elapsed_ns,
         fault_verdicts.panic_captured,
         fault_verdicts.exception_captured,
     );
 
-    if let Some(out_path) = record_path {
-        write_recorded_artifact(
-            out_path,
-            firmware_path,
-            sweep,
-            fault_verdicts,
-        )?;
-    }
-
-    Ok(())
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn parse_ioreg_quoted_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let (_, rhs) = line.split_once(key)?;
-    let (_, after_eq) = rhs.split_once('=')?;
-    let trimmed = after_eq.trim();
-    trimmed.strip_prefix('"')?.strip_suffix('"')
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn parse_ioreg_numeric_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    let (_, rhs) = line.split_once(key)?;
-    let (_, after_eq) = rhs.split_once('=')?;
-    Some(after_eq.trim())
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn parse_macos_ioreg_teensy_port(output: &str) -> Option<String> {
-    let mut vid_ok = false;
-    let mut pid_ok = false;
-    let mut product_ok = false;
-    let mut callout: Option<String> = None;
-
-    for line in output.lines() {
-        if line.starts_with("+-o ") {
-            if vid_ok && pid_ok && product_ok && callout.is_some() {
-                return callout;
-            }
-            vid_ok = false;
-            pid_ok = false;
-            product_ok = line.contains(TEENSY41_USB_PRODUCT);
-            callout = None;
-        }
-        if parse_ioreg_numeric_value(line, "\"idVendor\"")
-            == Some(TEENSY41_USB_VID_DEC)
-        {
-            vid_ok = true;
-        }
-        if parse_ioreg_numeric_value(line, "\"idProduct\"")
-            == Some(TEENSY41_USB_PID_DEC)
-        {
-            pid_ok = true;
-        }
-        if parse_ioreg_quoted_value(line, "\"USB Product Name\"")
-            == Some(TEENSY41_USB_PRODUCT)
-        {
-            product_ok = true;
-        }
-        if callout.is_none()
-            && let Some(path) =
-                parse_ioreg_quoted_value(line, "\"IOCalloutDevice\"")
-        {
-            callout = Some(path.to_string());
-        }
-    }
-
-    if vid_ok && pid_ok && product_ok {
-        callout
-    } else {
-        None
-    }
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn detect_teensy_port_linux_in(sys_class_tty: &Path) -> Option<String> {
-    let entries = fs::read_dir(sys_class_tty).ok()?;
-    let mut names: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| n.starts_with("ttyACM"))
-        .collect();
-    names.sort();
-
-    for name in names {
-        let usb_dev = sys_class_tty.join(&name).join("device").join("..");
-        let vid = fs::read_to_string(usb_dev.join("idVendor")).ok();
-        let pid = fs::read_to_string(usb_dev.join("idProduct")).ok();
-        let product = fs::read_to_string(usb_dev.join("product")).ok();
-        let vid_ok = vid
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|v| v.eq_ignore_ascii_case(TEENSY41_USB_VID_HEX));
-        let pid_ok = pid
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|p| p.eq_ignore_ascii_case(TEENSY41_USB_PID_HEX));
-        let prod_ok =
-            product.as_deref().map(str::trim) == Some(TEENSY41_USB_PRODUCT);
-        if vid_ok && pid_ok && prod_ok {
-            return Some(format!("/dev/{name}"));
-        }
-    }
-    None
-}
-
-fn detect_teensy_port() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let out = ProcessCommand::new("ioreg")
-            .args(["-r", "-c", "IOUSBHostDevice", "-l", "-w0"])
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        parse_macos_ioreg_teensy_port(&text)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        detect_teensy_port_linux_in(Path::new("/sys/class/tty"))
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        None
-    }
-}
-
-fn verify_artifact_with_firmware(
-    artifact_path: &Path,
-    fw_path: &Path,
-) -> SessionResult<()> {
-    let digests = compute_digests_for_firmware(fw_path)?;
-    let expected = ExpectedDigests {
-        firmware: &digests.firmware,
-        lockfile: &digests.lockfile,
-        toolchain: &digests.toolchain,
+    let artifact = HardwareGateArtifact {
+        digests: digests.clone(),
+        fault_verdicts,
+        sweep,
     };
-    let artifact = validate_hardware_gate_artifact(
-        artifact_path,
-        expected,
-        TEENSY41_BOARD,
-    )?;
-    println!(
-        "Verified '{}' (board_id={:#06x}, clock={} Hz, fpu={:#04b}, discovery={} records in {} ns)",
-        artifact_path.display(),
-        artifact.board_id,
-        artifact.core_clock_hz,
-        artifact.fpu_flags,
-        artifact.discovery_record_count,
-        artifact.discovery_elapsed_ns
-    );
-    Ok(())
-}
-
-fn verify_only(artifact_path: &Path) -> SessionResult<()> {
-    let fw_path = ensure_teensy_firmware_built()?;
-    verify_artifact_with_firmware(artifact_path, &fw_path)
-}
-
-fn run_auto(artifact_path: &Path) -> SessionResult<()> {
-    let fw_path = ensure_teensy_firmware_built()?;
-    if let Some(port) = detect_teensy_port() {
-        println!(
-            "Detected Teensy 4.1 ETS on '{port}'; running live diagnostic sweep..."
-        );
-        run_serial_session(&port, Some(artifact_path), Some(&fw_path))?;
-    } else {
-        println!(
-            "No Teensy 4.1 ETS detected; verifying committed artifact '{}'",
-            artifact_path.display()
-        );
-    }
-    verify_artifact_with_firmware(artifact_path, &fw_path)
-}
-
-fn build_qemu_elf(
-    target: &str,
-    feature_args: &[&str],
-) -> SessionResult<PathBuf> {
-    let mut args = vec!["build", "--offline", "--release", "--target", target];
-    args.extend_from_slice(feature_args);
-    let status = ProcessCommand::new("cargo")
-        .current_dir("examples/qemu")
-        .args(&args)
-        .env("CARGO_INCREMENTAL", "0")
-        .env_remove("CARGO_TARGET_DIR")
-        .status()
-        .map_err(|e| {
-            format!("failed to build examples/qemu ({target}): {e}")
-        })?;
-    if !status.success() {
-        return Err(format!(
-            "examples/qemu build failed for {target} with args {feature_args:?}"
-        ));
-    }
-    Ok(PathBuf::from(format!(
-        "examples/qemu/target/{target}/release/qemu-ets"
-    )))
-}
-
-fn spawn_qemu_for_target(target: &str, elf: &Path) -> SessionResult<Child> {
-    let mut cmd = if target.starts_with("thumb") {
-        let mut c = ProcessCommand::new("qemu-system-arm");
-        c.args([
-            "-machine",
-            "mps2-an500",
-            "-cpu",
-            "cortex-m7",
-            "-nographic",
-            "-semihosting-config",
-            "enable=on,target=native",
-            "-serial",
-            "stdio",
-            "-monitor",
-            "none",
-            "-kernel",
-        ]);
-        c
-    } else if target.starts_with("riscv32") {
-        let mut c = ProcessCommand::new("qemu-system-riscv32");
-        c.args([
-            "-machine",
-            "virt",
-            "-bios",
-            "none",
-            "-nographic",
-            "-serial",
-            "stdio",
-            "-monitor",
-            "none",
-            "-kernel",
-        ]);
-        c
-    } else {
-        let mut c = ProcessCommand::new("qemu-system-riscv64");
-        c.args([
-            "-machine",
-            "virt",
-            "-bios",
-            "none",
-            "-nographic",
-            "-serial",
-            "stdio",
-            "-monitor",
-            "none",
-            "-kernel",
-        ]);
-        c
-    };
-    cmd.arg(elf)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| format!("failed to spawn QEMU for {target}: {e}"))
-}
-
-/// Reports whether `frame` ends the target's response to `cmd`.
-const fn completes(
-    cmd: &Command,
-    wait_metric: bool,
-    frame: &OwnedFrame,
-) -> bool {
-    match cmd {
-        Command::ListSuites => matches!(frame, OwnedFrame::DiscoveryComplete),
-        Command::SetSetting { .. } => {
-            matches!(frame, OwnedFrame::Setting { .. })
-        }
-        Command::RunExecutable { .. } if wait_metric => {
-            matches!(frame, OwnedFrame::Metric(_))
-        }
-        Command::RunExecutable { .. } => matches!(
-            frame,
-            OwnedFrame::TestState {
-                state: TestState::Passed | TestState::Failed,
-                ..
-            }
-        ),
-        Command::TryReset => false,
-    }
-}
-
-fn run_qemu_command_script(
-    target: &str,
-    elf: &Path,
-    commands: &[ScriptStep],
-) -> SessionResult<QemuCapture> {
-    let mut child = spawn_qemu_for_target(target, elf)?;
-    let stdin = child.stdin.take().ok_or("missing QEMU stdin")?;
-    let stdout = child.stdout.take().ok_or("missing QEMU stdout")?;
-    let rx = spawn_byte_reader(stdout);
-    let mut session = DiagnosticSession::new(rx, stdin, SESSION_READ_TIMEOUT);
-
-    if let Err(err) = session.wait_for_byte(b'\n') {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(err);
-    }
-
-    for (cmd, wait_metric) in commands {
-        let step_res = session.send_command(cmd).and_then(|()| {
-            if matches!(cmd, Command::TryReset) {
-                Ok(())
-            } else {
-                session
-                    .read_until(|f| completes(cmd, *wait_metric, f))
-                    .map(|_| ())
-            }
-        });
-        if let Err(err) = step_res {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(err);
-        }
-    }
-
-    let frames = core::mem::take(&mut session.frames);
-    let raw_payloads = core::mem::take(&mut session.raw_payloads);
-    let mut stdin = session.into_writer();
-    stdin
-        .write_all(&[QEMU_EOF_BYTE])
-        .and_then(|()| stdin.flush())
-        .map_err(|e| format!("failed to write EOF sentinel to QEMU: {e}"))?;
-
-    let status = child
-        .wait()
-        .map_err(|e| format!("failed waiting for QEMU exit ({target}): {e}"))?;
-    if !status.success() {
-        return Err(format!(
-            "QEMU exited with non-zero status {status} on {target}"
-        ));
-    }
-
-    Ok(QemuCapture {
-        frames,
-        raw_payloads,
-    })
-}
-
-fn verify_default_target_frames(
-    target: &str,
-    capture: &QemuCapture,
-) -> SessionResult<()> {
-    let frames = &capture.frames;
-    let mut borrowed = Vec::with_capacity(capture.raw_payloads.len());
-    for p in &capture.raw_payloads {
-        let t: Telemetry<'_> = postcard::from_bytes(p)
-            .map_err(|e| format!("re-decode error on {target}: {e}"))?;
-        borrowed.push(t);
-    }
-    verify_golden_suite0_discovery(&borrowed)?;
-
-    let has_user_suite = frames.iter().any(|f| {
-        matches!(
-            f,
-            OwnedFrame::Suite {
-                suite_id: 1,
-                name,
-                constant_count: 1,
-                setting_count: 1,
-                test_count: 4,
-            } if name == "qemu_ets_suite"
-        )
-    });
-    if !has_user_suite {
-        return Err(format!(
-            "missing qemu_ets_suite at suite_id=1 on {target}"
-        ));
-    }
-
-    verify_diagnostic_metrics(target, frames)
-}
-
-fn verify_diagnostic_metrics(
-    target: &str,
-    frames: &[OwnedFrame],
-) -> SessionResult<()> {
-    let collect_metrics = |tid: u16| -> Vec<&MetricReport> {
-        frames
-            .iter()
-            .filter_map(|f| match f {
-                OwnedFrame::Metric(m)
-                    if m.suite_id == 0 && m.test_id == tid =>
-                {
-                    Some(m)
-                }
-                _ => None,
-            })
-            .collect()
-    };
-
-    // Verify monotonicity across `spin_unmasked` (`test_id = 2`, 200 vs 200_000
-    // iterations) where SysTick fires freely on ARM and 200_000 iterations
-    // dominates TCG JIT warmup on RISC-V.
-    let unmasked = collect_metrics(2);
-    let check_cycles = !target.starts_with("thumb");
-    if let (Some(m1), Some(m2)) = (unmasked.first(), unmasked.get(1)) {
-        if m2.time_ns < m1.time_ns
-            || m2.time_ns == 0
-            || (check_cycles && (m2.cycles < m1.cycles || m2.cycles == 0))
-        {
-            return Err(format!(
-                "non-monotonic spin_unmasked metrics on {target}: m1={m1:?}, m2={m2:?}"
-            ));
-        }
-    } else {
-        return Err(format!(
-            "missing 2 spin_unmasked MetricReports on {target}"
-        ));
-    }
-
-    let rec_metrics = collect_metrics(3);
-    if let (Some(r1), Some(r2)) = (rec_metrics.first(), rec_metrics.get(1)) {
-        if r1.stack_peak == 0
-            || r2.stack_peak <= r1.stack_peak
-            || !r1.stack_peak.is_multiple_of(4)
-            || !r2.stack_peak.is_multiple_of(4)
-        {
-            return Err(format!(
-                "invalid recurse stack watermark on {target}: r1={r1:?}, r2={r2:?}"
-            ));
-        }
-    } else {
-        return Err(format!("missing 2 recurse MetricReports on {target}"));
-    }
-
-    Ok(())
-}
-
-fn check_zero_suite_build(target: &str) -> SessionResult<()> {
-    let zero_elf = build_qemu_elf(
-        target,
-        &["--no-default-features", "--features", "diagnostics"],
-    )?;
-    let zero_frames = run_qemu_command_script(
-        target,
-        &zero_elf,
-        &[(Command::ListSuites, false)],
-    )?
-    .frames;
-    let zero_suite_count = zero_frames
-        .iter()
-        .filter(|f| matches!(f, OwnedFrame::Suite { .. }))
-        .count();
-    if zero_suite_count != 1 {
-        return Err(format!(
-            "zero-suite build on {target} reported {zero_suite_count} suites (expected 1)"
-        ));
-    }
-    Ok(())
-}
-
-fn check_diagnostics_off_build(target: &str) -> SessionResult<()> {
-    let no_diag_elf = build_qemu_elf(
-        target,
-        &["--no-default-features", "--features", "user-suites"],
-    )?;
-    let no_diag_frames = run_qemu_command_script(
-        target,
-        &no_diag_elf,
-        &[
-            (Command::ListSuites, false),
-            (
-                Command::RunExecutable {
-                    suite_id: 0,
-                    test_id: 3,
-                },
-                true,
-            ),
-        ],
-    )?
-    .frames;
-    let suite0_is_user = no_diag_frames.iter().any(|f| {
-        matches!(
-            f,
-            OwnedFrame::Suite { suite_id: 0, name, .. } if name == "qemu_ets_suite"
-        )
-    });
-    if !suite0_is_user {
-        return Err(format!(
-            "diagnostics-off build on {target} did not place qemu_ets_suite at suite_id=0"
-        ));
-    }
-    Ok(())
-}
-
-fn run_one_virtual_target(target: &str) -> SessionResult<usize> {
-    check_zero_suite_build(target)?;
-    check_diagnostics_off_build(target)?;
-
-    let def_elf = build_qemu_elf(target, &[])?;
-    let capture =
-        run_qemu_command_script(target, &def_elf, &DEFAULT_BUILD_SCRIPT)?;
-    verify_default_target_frames(target, &capture)?;
-
-    let passed_count = capture
-        .frames
-        .iter()
-        .filter(|f| {
-            matches!(
-                f,
-                OwnedFrame::TestState {
-                    state: TestState::Passed,
-                    ..
-                }
-            )
-        })
-        .count();
-    let expected_runs = DEFAULT_BUILD_SCRIPT
-        .iter()
-        .filter(|(cmd, _)| matches!(cmd, Command::RunExecutable { .. }))
-        .count();
-    if passed_count != expected_runs {
-        return Err(format!(
-            "expected {expected_runs} Passed cases on {target}, got {passed_count}"
-        ));
-    }
-    println!(
-        "virtual-ets [{target}]: PASS (protocol=v{PROTOCOL_VERSION}, {passed_count} cases passed)"
-    );
-    Ok(passed_count)
+    write_artifact(artifact_path, &artifact)
 }
 
 fn run_virtual_ets() -> SessionResult<()> {
@@ -971,79 +714,190 @@ fn run_virtual_ets() -> SessionResult<()> {
     Ok(())
 }
 
-fn parse_serial_args(args: &[String]) -> SessionResult<()> {
-    let port_arg = args
-        .get(1)
-        .ok_or("missing serial port path after `--serial`")?;
-    let resolved_port = if port_arg == "auto" {
-        detect_teensy_port().ok_or_else(|| {
-            "no Teensy 4.1 ETS USB device detected for `--serial auto`"
-                .to_string()
-        })?
-    } else {
-        port_arg.clone()
-    };
-    let mut record_path: Option<PathBuf> = None;
-    let mut firmware_path: Option<PathBuf> = None;
-    let mut idx = 2_usize;
-    while let Some(flag) = args.get(idx) {
-        match flag.as_str() {
-            "--record" => {
-                let p = args
-                    .get(idx.saturating_add(1))
-                    .ok_or("missing path after `--record`")?;
-                record_path = Some(PathBuf::from(p));
-                idx = idx.saturating_add(2);
-            }
-            "--firmware" => {
-                let p = args
-                    .get(idx.saturating_add(1))
-                    .ok_or("missing path after `--firmware`")?;
-                firmware_path = Some(PathBuf::from(p));
-                idx = idx.saturating_add(2);
-            }
-            other => {
-                return Err(format!(
-                    "unrecognized `--serial` option '{other}'"
-                ));
-            }
-        }
-    }
-    run_serial_session(
-        &resolved_port,
-        record_path.as_deref(),
-        firmware_path.as_deref(),
+/// `SetSetting` step with a `u32` value.
+const fn set(suite_id: u16, setting_id: u16, value: u32) -> ScriptStep {
+    (
+        Command::SetSetting {
+            suite_id,
+            setting_id,
+            value: SettingValue::U32(value),
+        },
+        false,
     )
 }
 
-fn run_cli() -> SessionResult<()> {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let mode = args.first().map_or("--verify", String::as_str);
-
-    match mode {
-        "--auto" => {
-            let path_str =
-                args.get(1).map_or(DEFAULT_ARTIFACT_PATH, String::as_str);
-            run_auto(Path::new(path_str))
-        }
-        "--serial" => parse_serial_args(&args),
-        "--verify" => {
-            let path_str =
-                args.get(1).map_or(DEFAULT_ARTIFACT_PATH, String::as_str);
-            verify_only(Path::new(path_str))
-        }
-        "--virtual-ets" => run_virtual_ets(),
-        other => Err(format!(
-            "unrecognized option '{other}'; expected `--auto [path]`, `--serial <port|auto> [--record <path>] [--firmware <elf>]`, `--verify [path]`, or `--virtual-ets`"
-        )),
-    }
+/// Returns the lowercase hex SHA-256 digest of `data` from `shasum -a 256`
+/// (macOS) or `sha256sum` (Linux).
+fn sha256_hex(data: &[u8]) -> SessionResult<String> {
+    let (tool, args): ToolArgs = if cfg!(target_os = "macos") {
+        ("shasum", &["-a", "256"])
+    } else {
+        ("sha256sum", &[])
+    };
+    let mut child = ProcessCommand::new(tool)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to run {tool}: {e}"))?;
+    child
+        .stdin
+        .take()
+        .ok_or("missing digest tool stdin")?
+        .write_all(data)
+        .map_err(|e| format!("failed to write to {tool}: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("failed waiting for {tool}: {e}"))?;
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .next()
+        .filter(|hex| hex.len() == 64)
+        .map(str::to_string)
+        .ok_or_else(|| format!("{tool} returned no SHA-256 digest"))
 }
 
-fn main() {
-    if let Err(err) = run_cli() {
-        eprintln!("diagnostic_session failed: {err}");
-        std::process::exit(1);
+fn spawn_qemu_for_target(target: &str, elf: &Path) -> SessionResult<Child> {
+    let (binary, machine): ToolArgs = if target.starts_with("thumb") {
+        (
+            "qemu-system-arm",
+            &[
+                "-machine",
+                "mps2-an500",
+                "-cpu",
+                "cortex-m7",
+                "-semihosting-config",
+                "enable=on,target=native",
+            ],
+        )
+    } else if target.starts_with("riscv32") {
+        (
+            "qemu-system-riscv32",
+            &["-machine", "virt", "-bios", "none"],
+        )
+    } else {
+        (
+            "qemu-system-riscv64",
+            &["-machine", "virt", "-bios", "none"],
+        )
+    };
+    ProcessCommand::new(binary)
+        .args(machine)
+        .args([
+            "-nographic",
+            "-serial",
+            "stdio",
+            "-monitor",
+            "none",
+            "-kernel",
+        ])
+        .arg(elf)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .map_err(|e| format!("failed to spawn QEMU for {target}: {e}"))
+}
+
+fn verify_default_target_frames(
+    target: &str,
+    frames: &[Telemetry<'_>],
+) -> SessionResult<()> {
+    verify_golden_suite0_discovery(frames)?;
+
+    let has_user_suite = frames.iter().any(|t| {
+        matches!(
+            t,
+            Telemetry::SuiteInfo(s) if s.suite_id == 1
+                && s.name == "qemu_ets_suite"
+                && s.constant_count == 1
+                && s.setting_count == 1
+                && s.test_count == 4
+        )
+    });
+    if !has_user_suite {
+        return Err(format!(
+            "missing qemu_ets_suite at suite_id=1 on {target}"
+        ));
     }
+
+    verify_tare(target, frames)?;
+    verify_diagnostic_metrics(target, frames)
+}
+
+fn verify_diagnostic_metrics(
+    target: &str,
+    frames: &[Telemetry<'_>],
+) -> SessionResult<()> {
+    // Verify monotonicity across `spin_unmasked` (`test_id = 2`, 200 vs 200_000
+    // iterations) where SysTick fires freely on ARM and 200_000 iterations
+    // dominates TCG JIT warmup on RISC-V.
+    let unmasked = metrics(frames, 2);
+    let check_cycles = !target.starts_with("thumb");
+    let (Some(m1), Some(m2)) = (unmasked.first(), unmasked.get(1)) else {
+        return Err(format!(
+            "missing 2 spin_unmasked MetricReports on {target}"
+        ));
+    };
+    if m2.time_ns < m1.time_ns
+        || m2.time_ns == 0
+        || (check_cycles && (m2.cycles < m1.cycles || m2.cycles == 0))
+    {
+        return Err(format!(
+            "non-monotonic spin_unmasked metrics on {target}: m1={m1:?}, m2={m2:?}"
+        ));
+    }
+
+    let recurse = metrics(frames, 3);
+    let (Some(r1), Some(r2)) = (recurse.first(), recurse.get(1)) else {
+        return Err(format!("missing 2 recurse MetricReports on {target}"));
+    };
+    if r1.stack_peak == 0
+        || r2.stack_peak <= r1.stack_peak
+        || !r1.stack_peak.is_multiple_of(4)
+        || !r2.stack_peak.is_multiple_of(4)
+    {
+        return Err(format!(
+            "invalid recurse stack watermark on {target}: r1={r1:?}, r2={r2:?}"
+        ));
+    }
+    Ok(())
+}
+
+fn verify_tare(target: &str, frames: &[Telemetry<'_>]) -> SessionResult<()> {
+    let tare = metrics(frames, 0);
+    let Some(m) = tare.first() else {
+        return Err(format!("missing tare MetricReport on {target}"));
+    };
+    println!(
+        "virtual-ets [{target}]: tare {} cyc, {} ns, {} B",
+        m.cycles, m.time_ns, m.stack_peak
+    );
+    let expected_stack = if target.starts_with("thumb") { 8 } else { 0 };
+    if m.stack_peak != expected_stack {
+        return Err(format!(
+            "unexpected tare stack_peak={} B on {target}; expected {expected_stack} B",
+            m.stack_peak
+        ));
+    }
+    Ok(())
+}
+
+fn write_artifact(
+    path: &Path,
+    artifact: &HardwareGateArtifact,
+) -> SessionResult<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!("failed to create directory '{}': {e}", parent.display())
+        })?;
+    }
+    let json = serde_json::to_string_pretty(artifact)
+        .map_err(|e| format!("failed to serialize artifact: {e}"))?;
+    fs::write(path, json)
+        .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    println!("Recorded hardware artifact to '{}'", path.display());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1051,66 +905,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_parse_macos_ioreg_teensy_port_matches() {
-        let sample = r#"+-o OtherDevice@00100000  <class IOUSBHostDevice>
-  | {
-  |   "idVendor" = 1234
-  |   "idProduct" = 5678
-  |   "USB Product Name" = "other-board"
-  | }
-      +-o IOSerialBSDClient  <class IOSerialBSDClient>
-          {
-            "IOCalloutDevice" = "/dev/cu.usbmodem999"
-          }
-+-o teensy41-ets@01100000  <class IOUSBHostDevice>
-  | {
-  |   "idVendor" = 5824
-  |   "idProduct" = 1155
-  |   "USB Product Name" = "teensy41-ets"
-  | }
-      +-o IOSerialBSDClient  <class IOSerialBSDClient>
-          {
-            "IOCalloutDevice" = "/dev/cu.usbmodem101"
-          }
+    fn test_ioreg_callout_reads_first_callout_device() {
+        let ioreg = r#"+-o teensy41-ets@01100000  <class IOUSBHostDevice>
+    | {
+    |   "USB Product Name" = "teensy41-ets"
+    | }
+    +-o IOSerialBSDClient  <class IOSerialBSDClient>
+        {
+          "IOCalloutDevice" = "/dev/cu.usbmodem123401"
+          "IODialinDevice" = "/dev/tty.usbmodem123401"
+        }
 "#;
         assert_eq!(
-            parse_macos_ioreg_teensy_port(sample),
-            Some("/dev/cu.usbmodem101".to_string())
+            ioreg_callout(ioreg).as_deref(),
+            Some("/dev/cu.usbmodem123401")
         );
+        assert_eq!(ioreg_callout("+-o other  <class IOUSBHostDevice>"), None);
     }
 
     #[test]
-    fn test_parse_macos_ioreg_teensy_port_ignores_wrong_device() {
-        let sample = r#"+-o other@01100000  <class IOUSBHostDevice>
-  | {
-  |   "idVendor" = 5824
-  |   "idProduct" = 9999
-  |   "USB Product Name" = "other"
-  | }
-      +-o IOSerialBSDClient  <class IOSerialBSDClient>
-          {
-            "IOCalloutDevice" = "/dev/cu.usbmodem101"
-          }
-"#;
-        assert_eq!(parse_macos_ioreg_teensy_port(sample), None);
+    fn test_normalize_lf_and_source_tree_digest() {
+        assert_eq!(normalize_lf(b"a\r\nb\nc\r"), b"a\nb\nc\r");
+        let dir = env::temp_dir()
+            .join(format!("ets_src_digest_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("sample.rs");
+        let path_str = file.to_string_lossy().into_owned();
+        fs::write(&file, b"fn a() {}\r\nfn b() {}\r\n").unwrap();
+        let crlf_hash = hash_source_tree(&[path_str.as_str()]).unwrap();
+        fs::write(&file, b"fn a() {}\nfn b() {}\n").unwrap();
+        let lf_hash = hash_source_tree(&[path_str.as_str()]).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(crlf_hash, lf_hash);
     }
 
     #[test]
-    fn test_detect_teensy_port_linux_in_matches_sysfs_layout() {
-        let root = std::env::temp_dir()
-            .join(format!("ets_sysfs_tty_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let tty0 = root.join("ttyACM0");
-        let dev0 = tty0.join("device");
-        fs::create_dir_all(&dev0).unwrap();
-        fs::write(tty0.join("idVendor"), "16c0\n").unwrap();
-        fs::write(tty0.join("idProduct"), "0483\n").unwrap();
-        fs::write(tty0.join("product"), "teensy41-ets\n").unwrap();
+    fn test_parse_auto_args() {
+        let args: Vec<String> =
+            ["out.json", "--port", "/dev/cu.x", "--firmware", "fw.elf"]
+                .map(String::from)
+                .to_vec();
+        let parsed = parse_auto_args(&args).unwrap();
+        assert_eq!(parsed.artifact, PathBuf::from("out.json"));
+        assert_eq!(parsed.port.as_deref(), Some("/dev/cu.x"));
+        assert_eq!(parsed.firmware, Some(PathBuf::from("fw.elf")));
+        assert!(parse_auto_args(&["--record".to_string()]).is_err());
+        assert!(parse_auto_args(&["--port".to_string()]).is_err());
+    }
 
+    #[test]
+    fn test_sha256_known_answer() {
         assert_eq!(
-            detect_teensy_port_linux_in(&root),
-            Some("/dev/ttyACM0".to_string())
+            sha256_hex(b"abc").unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        let _ = fs::remove_dir_all(&root);
     }
 }

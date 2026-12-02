@@ -4,8 +4,10 @@
 **/debug
 **/target
 **/Cargo.lock
-# The workspace lockfile is committed; developers update it by hand (CONTRIBUTING.md).
+# The workspace and standalone firmware example lockfiles are committed.
 !/Cargo.lock
+!examples/qemu/Cargo.lock
+!examples/teensy4/Cargo.lock
 
 # MacOS cachefile
 **/.DS_Store
