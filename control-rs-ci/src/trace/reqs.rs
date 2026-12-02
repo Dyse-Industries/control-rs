@@ -756,8 +756,8 @@ fn check_links(rows: &[Row], defects: &mut Vec<Defect>) {
 }
 
 /// The decision defects of the decision `records` and of the requirement
-/// definitions in `rows`, sorted by file, then line. Without `[decisions]`
-/// there are none.
+/// definitions in `rows`, sorted by file, then line. Without `[decisions]`,
+/// returns an empty vector.
 #[must_use]
 pub fn check_decisions(
     rules: &Rules,

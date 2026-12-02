@@ -454,12 +454,16 @@ impl<W: Write> DiagnosticSession<W> {
     /// diagnostic command fails.
     pub fn run_diagnostic_sweep(&mut self) -> SessionResult<DiagnosticSweep> {
         let disc_start = Instant::now();
+        std::eprintln!("[session] Sending Command::ListSuites...");
         self.send_command(&Command::ListSuites)?;
         let _ =
             self.read_until(|f| matches!(f, OwnedFrame::DiscoveryComplete))?;
         let discovery_elapsed_ns =
             u64::try_from(disc_start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let discovery_record_count = self.frames.len();
+        std::eprintln!(
+            "[session] Discovery complete ({discovery_record_count} frames in {discovery_elapsed_ns} ns)"
+        );
 
         let board = self
             .frames

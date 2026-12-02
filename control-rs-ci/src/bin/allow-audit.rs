@@ -4,7 +4,7 @@
 //! file than the baseline allows, and when the baseline lists more sites than
 //! remain (a stale entry that `--write` must shrink). With `--base-ref <ref>`,
 //! it also fails when the baseline grew relative to the baseline at `<ref>`,
-//! so `--write` cannot legitimize a new suppression. `--write` regenerates the
+//! preventing `--write` from legitimizing a new suppression. `--write` regenerates the
 //! baseline from the current tree.
 
 use std::fs;

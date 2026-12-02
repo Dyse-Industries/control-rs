@@ -766,8 +766,8 @@ cargo gate test -- --test-threads 1
 exits 2 with a diagnostic; `run_pipeline` repeats the one-gate check, so a
 library caller cannot append arguments to more than one gate.
 
-The passthrough lives in `cargo gate` only. `cargo ci` runs a pipeline of many
-gates, where one argument list has no single target. The `Running` console line
+The passthrough lives in `cargo gate` only. `cargo ci` runs a pipeline of
+multiple gates, where one argument list has no single target. The `Running` console line
 prints the effective invocation, configured and appended arguments together,
 through `Gate::command_display`.
 
@@ -822,8 +822,8 @@ records `Verdict::Skipped` with the reason in `summary`, which the report
 accepts as a result (FR-10).
 
 **Opt-in.** Diff skipping is off unless the caller passes `--diff`, or `--base`
-or `--head`, which imply it. Plain `cargo ci` and `cargo gate` run every gate,
-so a local run stays thorough. CI and the pre-commit hook pass `--diff`. An
+or `--head`, which imply it. Plain `cargo ci` and `cargo gate` run every gate
+to keep a local run thorough. CI and the pre-commit hook pass `--diff`. An
 environment override applies with or without it.
 
 ```toml
@@ -851,7 +851,7 @@ global list against the changed files once per invocation, and each gate adds
 that result to the match of its own list.
 
 **Match.** A changed file matches a `diff-trigger` entry that equals it or lies
-below it; there are no globs. A gate without `diff-trigger` always runs.
+below it; globs are unsupported. A gate without `diff-trigger` always runs.
 Mutation shards of one file share a `diff-trigger` list.
 
 **Overrides (FR-24).** Environment variables replace the path check:

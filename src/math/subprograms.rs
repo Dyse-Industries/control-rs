@@ -30,7 +30,7 @@
 #![allow(clippy::many_single_char_names)]
 // Direct matrix/vector indexing using brackets (slice[idx]) is used throughout this file for optimal memory layout access, bypassing bounds check branches in performance-critical BLAS loops.
 #![allow(clippy::indexing_slicing)]
-// BLAS/LAPACK routines naturally require many arguments (exceeding clippy's default limit of 4), conforming to standard BLAS/LAPACK APIs.
+// BLAS/LAPACK routines require more than clippy's default limit of 4 arguments, conforming to standard BLAS/LAPACK APIs.
 #![allow(clippy::too_many_arguments)]
 // Parameter names matching BLAS standards (for example, lda, ldb, trans_a, trans_b) look similar but are standard.
 #![allow(clippy::similar_names)]
