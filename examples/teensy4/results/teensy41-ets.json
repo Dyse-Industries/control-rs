@@ -1,12 +1,12 @@
 {
-  "firmware_sha256": "1a38c4c4faaffb7abcfa3bc0f7723008f3d14a64acbb35126a6a2e0d15ff0029",
+  "firmware_sha256": "72bcc6ff7fcba8bc45d505e2602a5690c3c4f7833b3f8e06582426690879bc01",
   "host_runner_sha256": "117445cc12f3e592bed2c137b1bd6958865312c2a1fafdecedb46317a827bb52",
   "lockfile_sha256": "389e33495a7bfb14f0f572fb423c9793ef7f72833f57320aed304238bd7fb346",
   "exception_captured": true,
   "panic_captured": true,
   "board_id": 1025,
   "core_clock_hz": 600000000,
-  "discovery_elapsed_ns": 3641625,
+  "discovery_elapsed_ns": 2085917,
   "discovery_record_count": 19,
   "fpu_flags": 3,
   "recurse_samples": [
@@ -26,117 +26,117 @@
   "setting_echo_ok": true,
   "spin_samples": [
     {
-      "cycles": 29158,
-      "iters": 14548,
-      "stack_peak": 12,
-      "time_ns": 48670
+      "cycles": 28900,
+      "iters": 14409,
+      "stack_peak": 28,
+      "time_ns": 48241
     },
     {
-      "cycles": 29158,
-      "iters": 14548,
-      "stack_peak": 12,
-      "time_ns": 48670
+      "cycles": 28900,
+      "iters": 14409,
+      "stack_peak": 28,
+      "time_ns": 48241
     },
     {
-      "cycles": 29158,
-      "iters": 14548,
-      "stack_peak": 12,
-      "time_ns": 48670
+      "cycles": 28900,
+      "iters": 14409,
+      "stack_peak": 28,
+      "time_ns": 48241
     },
     {
-      "cycles": 145550,
-      "iters": 72744,
-      "stack_peak": 12,
-      "time_ns": 242656
+      "cycles": 144174,
+      "iters": 72046,
+      "stack_peak": 28,
+      "time_ns": 240365
     },
     {
-      "cycles": 145550,
-      "iters": 72744,
-      "stack_peak": 12,
-      "time_ns": 242656
+      "cycles": 144174,
+      "iters": 72046,
+      "stack_peak": 28,
+      "time_ns": 240365
     },
     {
-      "cycles": 145550,
-      "iters": 72744,
-      "stack_peak": 12,
-      "time_ns": 242656
+      "cycles": 144174,
+      "iters": 72046,
+      "stack_peak": 28,
+      "time_ns": 240365
     },
     {
-      "cycles": 291040,
-      "iters": 145489,
-      "stack_peak": 12,
-      "time_ns": 485140
+      "cycles": 288266,
+      "iters": 144092,
+      "stack_peak": 28,
+      "time_ns": 480518
     },
     {
-      "cycles": 291040,
-      "iters": 145489,
-      "stack_peak": 12,
-      "time_ns": 485140
+      "cycles": 288266,
+      "iters": 144092,
+      "stack_peak": 28,
+      "time_ns": 480518
     },
     {
-      "cycles": 291040,
-      "iters": 145489,
-      "stack_peak": 12,
-      "time_ns": 485140
+      "cycles": 288266,
+      "iters": 144092,
+      "stack_peak": 28,
+      "time_ns": 480518
     },
     {
-      "cycles": 436530,
-      "iters": 218234,
-      "stack_peak": 12,
-      "time_ns": 727623
+      "cycles": 432358,
+      "iters": 216138,
+      "stack_peak": 28,
+      "time_ns": 720671
     },
     {
-      "cycles": 436530,
-      "iters": 218234,
-      "stack_peak": 12,
-      "time_ns": 727623
+      "cycles": 432358,
+      "iters": 216138,
+      "stack_peak": 28,
+      "time_ns": 720671
     },
     {
-      "cycles": 436530,
-      "iters": 218234,
-      "stack_peak": 12,
-      "time_ns": 727623
+      "cycles": 432358,
+      "iters": 216138,
+      "stack_peak": 28,
+      "time_ns": 720671
     },
     {
-      "cycles": 523824,
-      "iters": 261881,
-      "stack_peak": 12,
-      "time_ns": 873113
+      "cycles": 518812,
+      "iters": 259365,
+      "stack_peak": 28,
+      "time_ns": 864761
     },
     {
-      "cycles": 523824,
-      "iters": 261881,
-      "stack_peak": 12,
-      "time_ns": 873113
+      "cycles": 518812,
+      "iters": 259365,
+      "stack_peak": 28,
+      "time_ns": 864761
     },
     {
-      "cycles": 523824,
-      "iters": 261881,
-      "stack_peak": 12,
-      "time_ns": 873113
+      "cycles": 518812,
+      "iters": 259365,
+      "stack_peak": 28,
+      "time_ns": 864761
     }
   ],
   "spin_unmasked_samples": [
     {
-      "cycles": 5819993,
-      "iters": 2909796,
-      "stack_peak": 56,
-      "time_ns": 9700063
+      "cycles": 5764074,
+      "iters": 2881844,
+      "stack_peak": 72,
+      "time_ns": 9606865
     },
     {
-      "cycles": 29099689,
-      "iters": 14548981,
-      "stack_peak": 56,
-      "time_ns": 48499556
+      "cycles": 28820154,
+      "iters": 14409221,
+      "stack_peak": 72,
+      "time_ns": 48033665
     },
     {
-      "cycles": 116398509,
-      "iters": 58195926,
-      "stack_peak": 56,
-      "time_ns": 193997590
+      "cycles": 115280382,
+      "iters": 57636887,
+      "stack_peak": 72,
+      "time_ns": 192134045
     }
   ],
   "tare_cycles": 20,
-  "tare_time_ns": 106,
+  "tare_time_ns": 108,
   "type_mismatch_rejected": true
 }

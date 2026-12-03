@@ -580,12 +580,10 @@ impl FrameReader {
     fn start_rescan(&mut self) {
         // Copy raw_window[1..raw_len] (everything after the leading 0xAA) into rescan_buf
         let tail_len = self.raw_len.saturating_sub(1);
-        if tail_len > 0
-            && let (Some(src), Some(dst)) = (
-                self.raw_window.get(1..self.raw_len),
-                self.rescan_buf.get_mut(..tail_len),
-            )
-        {
+        if let (Some(src), Some(dst)) = (
+            self.raw_window.get(1..self.raw_len),
+            self.rescan_buf.get_mut(..tail_len),
+        ) {
             dst.copy_from_slice(src);
             self.rescan_len = tail_len;
             self.rescan_pos = 0;
@@ -660,7 +658,7 @@ impl FrameReader {
         crc1: u8,
         crc2: u8,
     ) -> Option<usize> {
-        let crc_value = (u16::from(crc1) << 8) | u16::from(crc2);
+        let crc_value = (u16::from(crc1) << 8).wrapping_add(u16::from(crc2));
         let crc = crc::Crc::<u16>::new(&crc::CRC_16_IBM_SDLC);
         let calculated =
             crc.checksum(self.payload_buffer.get(..len).unwrap_or(&[]));
@@ -686,10 +684,13 @@ impl FrameReader {
         if let Some(len) = self.step_byte(byte) {
             return self.payload_buffer.get(..len);
         }
-        while self.rescan_pos < self.rescan_len {
-            let b = self.rescan_buf.get(self.rescan_pos).copied().unwrap_or(0);
+        while let Some(&b) = self
+            .rescan_buf
+            .get(..self.rescan_len)
+            .and_then(|s| s.get(self.rescan_pos))
+        {
             self.rescan_pos = self.rescan_pos.saturating_add(1);
-            if self.rescan_pos >= self.rescan_len {
+            if self.rescan_pos == self.rescan_len {
                 self.rescan_len = 0;
                 self.rescan_pos = 0;
             }
@@ -727,11 +728,13 @@ impl FrameReader {
     {
         for &b in bytes {
             self.demux_one(b, &mut on_log, &mut on_frame);
-            while self.rescan_pos < self.rescan_len {
-                let rb =
-                    self.rescan_buf.get(self.rescan_pos).copied().unwrap_or(0);
+            while let Some(&rb) = self
+                .rescan_buf
+                .get(..self.rescan_len)
+                .and_then(|s| s.get(self.rescan_pos))
+            {
                 self.rescan_pos = self.rescan_pos.saturating_add(1);
-                if self.rescan_pos >= self.rescan_len {
+                if self.rescan_pos == self.rescan_len {
                     self.rescan_len = 0;
                     self.rescan_pos = 0;
                 }
@@ -771,14 +774,11 @@ impl FrameReader {
                 }
             }
             _ => {
-                let had_rescan_before = self.rescan_len;
                 if let Some(len) = self.step_byte(byte) {
                     if let Some(payload) = self.payload_buffer.get(..len) {
                         on_frame(payload);
                     }
-                } else if self.rescan_len > had_rescan_before
-                    || matches!(self.state, ReaderState::WaitStart1)
-                {
+                } else if matches!(self.state, ReaderState::WaitStart1) {
                     // Candidate frame was abandoned; emit the leading 0xAA to the log stream.
                     on_log(START_BYTE_1);
                 }
@@ -841,9 +841,6 @@ impl FrameEncoder {
         value: &T,
         dest: &mut [u8],
     ) -> Result<usize, postcard::Error> {
-        if dest.len() < FRAME_OVERHEAD {
-            return Err(postcard::Error::SerializeBufferFull);
-        }
         let max_payload = dest
             .len()
             .saturating_sub(FRAME_OVERHEAD)
@@ -1177,7 +1174,9 @@ mod tests {
         assert!(fc.inner().flush_count > 0);
         assert!(frame_decodes(&fc.inner().tx));
         fc.close();
+        assert_eq!(fc.inner().close_count, 1);
         fc.close_on_failure();
+        assert_eq!(fc.inner().close_on_failure_count, 1);
     }
 
     #[test]
@@ -1509,5 +1508,72 @@ mod tests {
         assert_eq!(byte_at(&frame, 2), 1, "high byte of 300");
         assert_eq!(byte_at(&frame, 3), 44, "low byte of 300");
         assert!(frame_decodes(span(&frame, 0..len)));
+    }
+
+    #[test]
+    fn test_poll_command_chunked_read_boundary() {
+        type ChunkPair = [Vec<u8>; 2];
+        struct ChunkedComms {
+            chunks: ChunkPair,
+            idx: usize,
+        }
+        impl HostComms for ChunkedComms {
+            type Error = ();
+            fn flush(&mut self) -> Result<(), Self::Error> {
+                Ok(())
+            }
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+                let Some(chunk) = self.chunks.get(self.idx) else {
+                    return Ok(0);
+                };
+                self.idx = self.idx.saturating_add(1);
+                let n = chunk.len().min(buf.len());
+                if let (Some(dst), Some(src)) =
+                    (buf.get_mut(..n), chunk.get(..n))
+                {
+                    dst.copy_from_slice(src);
+                }
+                Ok(n)
+            }
+            fn write(&mut self, _bytes: &[u8]) -> Result<(), Self::Error> {
+                Ok(())
+            }
+        }
+
+        let mut wire_buf = [0u8; 32];
+        let n =
+            FrameEncoder::frame_command(&Command::ListSuites, &mut wire_buf)
+                .unwrap();
+        let comms = ChunkedComms {
+            chunks: [
+                wire_buf.get(..1).unwrap().to_vec(),
+                wire_buf.get(1..n).unwrap().to_vec(),
+            ],
+            idx: 0,
+        };
+        let mut fc = FramedComms::new(comms);
+        assert_eq!(fc.poll_command().unwrap(), Some(Command::ListSuites));
+        assert_eq!(fc.poll_command().unwrap(), None);
+    }
+
+    #[test]
+    fn test_demux_stream_partial_sync_bytes() {
+        let mut frame = [0u8; 32];
+        let n = FrameEncoder::frame_payload(&[0x42], &mut frame).unwrap();
+
+        let mut stream = b"a\xAAb\xAA".to_vec();
+        stream.extend_from_slice(span(&frame, 0..n));
+
+        let mut reader = FrameReader::new();
+        let mut logs = Vec::new();
+        let mut frames = Vec::new();
+        reader.demux_stream(
+            &stream,
+            |b| logs.push(b),
+            |p| frames.push(p.to_vec()),
+        );
+
+        assert_eq!(logs, b"a\xAAb\xAA");
+        assert_eq!(frames, std::vec![std::vec![0x42]]);
     }
 }

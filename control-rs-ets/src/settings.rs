@@ -54,7 +54,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 /// Initial packed state for [`TripleBuffer`]: `read = 0`, `back = 1`, `write = 2`, `dirty = 0`.
 #[cfg(target_has_atomic = "8")]
-const INITIAL_STATE: u8 = (1 << 2) | (2 << 4);
+const INITIAL_STATE: u8 = (1_u8 << 2).wrapping_add(2_u8 << 4);
 
 /// Dirty flag bit in [`TripleBuffer`] state byte.
 #[cfg(target_has_atomic = "8")]
@@ -246,7 +246,7 @@ impl<T: Copy> TripleBuffer<T> {
                 let r = cur & 0b11;
                 let b = (cur >> 2) & 0b11;
                 let w = (cur >> 4) & 0b11;
-                let next = b | (r << 2) | (w << 4);
+                let next = b.wrapping_add(r << 2).wrapping_add(w << 4);
                 match self.state.compare_exchange_weak(
                     cur,
                     next,
@@ -307,7 +307,10 @@ impl<T: Copy> TripleBuffer<T> {
                 let r = cur & 0b11;
                 let b = (cur >> 2) & 0b11;
                 let w = (cur >> 4) & 0b11;
-                let next = r | (w << 2) | (b << 4) | DIRTY_BIT;
+                let next = r
+                    .wrapping_add(w << 2)
+                    .wrapping_add(b << 4)
+                    .wrapping_add(DIRTY_BIT);
                 match self.state.compare_exchange_weak(
                     cur,
                     next,
@@ -568,5 +571,37 @@ mod tests {
                 && U64_BUF.get() == 123_456
         );
         assert!(dword_s.set(SettingValue::U32(123)).is_err());
+    }
+
+    #[test]
+    fn test_triple_buffer_slot_rotation_and_state_invariants() {
+        let buf = TripleBuffer::new(10u32);
+        assert_eq!(buf.get(), 10);
+
+        buf.set(20);
+        buf.set(30);
+        assert_eq!(buf.get(), 30);
+        assert_eq!(buf.get(), 30);
+
+        for v in 1u32..=12 {
+            buf.set(v);
+            #[cfg(target_has_atomic = "8")]
+            {
+                let s = buf.state.load(core::sync::atomic::Ordering::Relaxed);
+                assert_ne!(s & super::DIRTY_BIT, 0);
+                let (r, b, w) = (s & 0b11, (s >> 2) & 0b11, (s >> 4) & 0b11);
+                assert!(r < 3 && b < 3 && w < 3);
+                assert!(r != b && b != w && r != w);
+            }
+            assert_eq!(buf.get(), v);
+            #[cfg(target_has_atomic = "8")]
+            {
+                let s = buf.state.load(core::sync::atomic::Ordering::Relaxed);
+                assert_eq!(s & super::DIRTY_BIT, 0);
+                let (r, b, w) = (s & 0b11, (s >> 2) & 0b11, (s >> 4) & 0b11);
+                assert!(r < 3 && b < 3 && w < 3);
+                assert!(r != b && b != w && r != w);
+            }
+        }
     }
 }

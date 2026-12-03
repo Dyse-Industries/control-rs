@@ -370,6 +370,7 @@ mod tests {
                 handle_failure(&mut context, "panic msg", "file.rs", 42, false);
             }));
         assert!(res.is_err());
+        assert_eq!(context.comms.inner().close_on_failure_count, 0);
     }
 
     #[test]
@@ -384,6 +385,11 @@ mod tests {
                 handle_failure(&mut context, "panic msg", "file.rs", 42, true);
             }));
         assert!(res.is_err());
+        assert_eq!(
+            context.comms.inner().close_on_failure_count,
+            1,
+            "the failure loop must exit through TryReset"
+        );
 
         let payloads = context.comms.inner().decoded_payloads();
         assert_eq!(payloads.len(), 1);
@@ -411,6 +417,11 @@ mod tests {
                 handle_failure(&mut context, "panic msg", "file.rs", 42, true);
             }));
         assert!(res.is_err());
+        assert_eq!(
+            context.comms.inner().close_on_failure_count,
+            1,
+            "the failure loop must exit through TryReset"
+        );
 
         let payloads = context.comms.inner().decoded_payloads();
         assert_eq!(payloads.len(), 2);
