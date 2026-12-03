@@ -262,7 +262,7 @@ impl BoardInfo {
         Self::fpu_flags_from(
             cfg!(target_abi = "eabihf"),
             cfg!(target_feature = "f"),
-            cfg!(target_feature = "d") || cfg!(target_feature = "fp64"),
+            cfg!(any(target_feature = "d", target_feature = "fp64")),
         )
     }
 
@@ -274,7 +274,7 @@ impl BoardInfo {
     ) -> u8 {
         let s = if hard_float_abi || single { 1_u8 } else { 0_u8 };
         let d = if double { 2_u8 } else { 0_u8 };
-        s | d
+        s.wrapping_add(d)
     }
 }
 
@@ -700,11 +700,18 @@ impl TestIndexIndicator {
 
 const fn tare_noop() {}
 
+#[inline(never)]
+fn spin_step(iters: u32) -> u32 {
+    let mut acc = 0u32;
+    for i in 0..iters {
+        acc = core::hint::black_box(i);
+    }
+    acc
+}
+
 fn diag_spin() {
     let iters = DIAG_SPIN_ITERS.get();
-    for i in 0..iters {
-        core::hint::black_box(i);
-    }
+    let _ = core::hint::black_box(spin_step(iters));
 }
 
 #[inline(never)]
@@ -1514,5 +1521,31 @@ mod tests {
             cfg!(target_feature = "d") || cfg!(target_feature = "fp64"),
         );
         assert_eq!(BoardInfo::derive_fpu_flags(), expected);
+    }
+
+    #[test]
+    fn test_spin_step_counts_iterations() {
+        assert_eq!(spin_step(0), 0);
+        assert_eq!(spin_step(5), 4);
+    }
+
+    #[test]
+    fn test_recurse_step_base_and_recursive() {
+        assert_eq!(recurse_step(0, 5), 5);
+        assert_eq!(recurse_step(3, 5), 8);
+    }
+
+    #[cfg(feature = "diagnostics-fault")]
+    #[test]
+    #[should_panic(expected = "diagnostic panic injection")]
+    fn test_diag_panic_panics() {
+        diag_panic();
+    }
+
+    #[cfg(feature = "diagnostics-fault")]
+    #[test]
+    #[should_panic(expected = "diagnostic exception injection")]
+    fn test_diag_exception_panics_on_host() {
+        diag_exception();
     }
 }

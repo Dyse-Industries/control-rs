@@ -12,6 +12,13 @@ pub type PayloadList = Vec<Vec<u8>>;
 /// Byte-queue transport: `rx` holds framed host commands and `tx` captures
 /// every byte the target writes.
 pub struct MockComms {
+    /// Number of `close` calls.
+    pub close_count: usize,
+    /// Number of `close_on_failure` calls.
+    pub close_on_failure_count: usize,
+    /// Number of `read` calls answered with `Err("Exit loop")`; a second
+    /// one panics, so a caller that discards transport errors cannot spin.
+    pub exit_reads: usize,
     /// Return `Err("Exit loop")` from `read` once `rx` is drained.
     pub exit_when_empty: bool,
     /// Fail every `flush` with `Err("Flush failed")`.
@@ -48,6 +55,9 @@ impl MockComms {
             rx.extend_from_slice(buf.get(..n).unwrap_or(&[]));
         }
         Self {
+            close_count: 0,
+            close_on_failure_count: 0,
+            exit_reads: 0,
             exit_when_empty: true,
             fail_flush: false,
             fail_on_poll: false,
@@ -73,6 +83,15 @@ impl MockComms {
 impl HostComms for MockComms {
     type Error = &'static str;
 
+    fn close(&mut self) {
+        self.close_count = self.close_count.saturating_add(1);
+    }
+
+    fn close_on_failure(&mut self) {
+        self.close_on_failure_count =
+            self.close_on_failure_count.saturating_add(1);
+    }
+
     fn flush(&mut self) -> Result<(), Self::Error> {
         self.flush_count = self.flush_count.saturating_add(1);
         if self.fail_flush {
@@ -86,6 +105,11 @@ impl HostComms for MockComms {
             return Err("Poll failed");
         }
         if self.exit_when_empty && self.rx.is_empty() {
+            assert_eq!(
+                self.exit_reads, 0,
+                "read after Err(\"Exit loop\"): the caller discards transport errors"
+            );
+            self.exit_reads = self.exit_reads.saturating_add(1);
             return Err("Exit loop");
         }
         let n = self.rx.len().min(buf.len());
