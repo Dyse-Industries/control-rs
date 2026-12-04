@@ -205,6 +205,23 @@ jobs:
       - name: Fetch Nested Teensy 4 Example Dependencies
         run: cargo fetch --locked --manifest-path examples/teensy4/Cargo.toml
 
+      - name: Restore Teensy 4.1 Baseline Artifact
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            base=$(git merge-base "origin/$BASE_REF" HEAD)
+          else
+            base="$BEFORE"
+          fi
+          if [ -n "$base" ] && git cat-file -e "$base:examples/teensy4/results/teensy41-ets.json" 2>/dev/null; then
+            mkdir -p examples/teensy4/results
+            git show "$base:examples/teensy4/results/teensy41-ets.json" \
+              > examples/teensy4/results/teensy41-ets.json.old
+          fi
+
       - name: Run Teensy 4.1 ETS Gate
         run: cargo ci --verbose --diff --only teensy41-ets
 

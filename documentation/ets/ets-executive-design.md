@@ -289,34 +289,34 @@ by `CPUProfiler` ([cpu-profiler-design.md](cpu-profiler-design.md) §4.1):
 
 ```rust
 let metrics = match exec.profile {
-    Profile::Full => Some(self.context.cpu_utils.run_profiled(exec.test_fn)),
-    Profile::Unmasked => {
-        Some(self.context.cpu_utils.run_profiled_unmasked(exec.test_fn))
-    }
-    Profile::Off => {
-        (exec.test_fn)();
-        None
-    }
+Profile::Full => Some( self .context.cpu_utils.run_profiled(exec.test_fn)),
+Profile::Unmasked => {
+Some( self.context.cpu_utils.run_profiled_unmasked(exec.test_fn))
+}
+Profile::Off => {
+(exec.test_fn)();
+None
+}
 };
 
-self.context
-    .comms
-    .send_telemetry(&Telemetry::TestStateChange(TestStateChange {
-        suite_id,
-        test_id,
-        state: TestState::Passed,
-    }))?;
+self .context
+.comms
+.send_telemetry( & Telemetry::TestStateChange(TestStateChange {
+suite_id,
+test_id,
+state: TestState::Passed,
+})) ?;
 
 if let Some(m) = metrics {
-    self.context
-        .comms
-        .send_telemetry(&Telemetry::MetricReport(MetricReport {
-            suite_id,
-            test_id,
-            cycles: m.cycles,
-            time_ns: m.time_ns,
-            stack_peak: m.stack_peak,
-        }))?;
+self .context
+.comms
+.send_telemetry( & Telemetry::MetricReport(MetricReport {
+suite_id,
+test_id,
+cycles: m.cycles,
+time_ns: m.time_ns,
+stack_peak: m.stack_peak,
+})) ?;
 }
 ```
 
@@ -675,7 +675,7 @@ heap allocation.*
 | 2.0      | November 27, 2026 | @MitchellDScott, Antigravity, Gemini 4 Argon (Medium), Gemini 4 Argon (High) | Rename Platform to BoardInfo, wrap HostComms in FramedComms<C>, align crash handlers and profiling brackets, and add IEEE references. Affects C-1, C-2, FR-1, FR-2, FR-3, FR-4, FR-5, FR-6, FR-7, NFR-1, NFR-2, NFR-3. |
 | 2.1      | November 27, 2026 | @MitchellDScott, Gemini 4 Argon (High)                                       | Renumber requirements and verification conditions contiguously.                                                                                                                                                        |
 | 2.2      | December 2, 2026  | @MitchellDScott, Gemini 4 Carbon (Medium)                                    | Sync profiling sequence diagram and tare bracket with sample_raw and post-scan elapsed_nanos conversion.                                                                                                               |
-| 3.0 | December 2, 2026 | @MitchellDScott, Gemini 4 Carbon (Medium) | Format the `RunningTest` profiling dispatch code sample in Section 4.3. |
+| 2.3      | December 2, 2026  | @MitchellDScott, Gemini 4 Carbon (Medium)                                    | Format the `RunningTest` profiling dispatch code sample in Section 4.3.                                                                                                                                                |
 
 ---
 

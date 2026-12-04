@@ -37,7 +37,8 @@ use control_rs_ets::settings::SettingValue;
 use session::{
     DiagnosticSession, Digests, FaultVerdicts, HardwareGateArtifact,
     PayloadList, SessionResult, decode_all, format_sweep_report,
-    spawn_byte_reader, validate_hardware_gate_artifact, validate_spin_sweep,
+    spawn_byte_reader, validate_hardware_gate_artifact,
+    validate_regression_against_baseline, validate_spin_sweep,
     verify_golden_suite0_discovery,
 };
 
@@ -164,6 +165,39 @@ fn build_qemu_elf(
     Ok(PathBuf::from(format!(
         "examples/qemu/target/{target}/release/qemu-ets"
     )))
+}
+
+/// Compares `current` against `<artifact_path>.old` when the baseline exists.
+fn check_baseline_regression(
+    artifact_path: &Path,
+    current: &HardwareGateArtifact,
+) -> SessionResult<()> {
+    let mut old = artifact_path.as_os_str().to_os_string();
+    old.push(".old");
+    let baseline_path = PathBuf::from(old);
+    if !baseline_path.exists() {
+        println!(
+            "No prior baseline '{}'; skipping hardware regression check",
+            baseline_path.display()
+        );
+        return Ok(());
+    }
+    let raw = fs::read_to_string(&baseline_path).map_err(|e| {
+        format!("failed to read baseline '{}': {e}", baseline_path.display())
+    })?;
+    let baseline: HardwareGateArtifact =
+        serde_json::from_str(&raw).map_err(|e| {
+            format!(
+                "failed to parse baseline '{}': {e}",
+                baseline_path.display()
+            )
+        })?;
+    validate_regression_against_baseline(&baseline, current)?;
+    println!(
+        "Hardware regression check passed against '{}'",
+        baseline_path.display()
+    );
+    Ok(())
 }
 
 fn check_diagnostics_off_build(target: &str) -> SessionResult<()> {
@@ -513,6 +547,37 @@ fn reconnect_serial_session(port: &str) -> SessionResult<SerialSession> {
     }
 }
 
+/// Backs up `path` to `<path>.old` and warns when `digests` diverge from it.
+fn rotate_prior_if_stale(
+    path: &Path,
+    digests: &Digests,
+) -> SessionResult<bool> {
+    let prior = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<HardwareGateArtifact>(&s).ok())
+        .map(|a| a.digests);
+    let stale = prior.as_ref() != Some(digests);
+    if stale {
+        if path.exists() {
+            let mut backup = path.as_os_str().to_os_string();
+            backup.push(".old");
+            let backup_path = PathBuf::from(backup);
+            fs::copy(path, &backup_path).map_err(|e| {
+                format!(
+                    "failed to back up '{}' to '{}': {e}",
+                    path.display(),
+                    backup_path.display()
+                )
+            })?;
+        }
+        eprintln!(
+            "WARNING: bad sha for '{}'; ensure current firmware is flashed and commit the updated artifact",
+            path.display()
+        );
+    }
+    Ok(stale)
+}
+
 /// `RunExecutable` step; `metric` marks a response that ends on a `MetricReport`.
 const fn run(suite_id: u16, test_id: u16, metric: bool) -> ScriptStep {
     (Command::RunExecutable { suite_id, test_id }, metric)
@@ -532,7 +597,9 @@ fn run_auto(args: &AutoArgs) -> SessionResult<()> {
         }
     }
     let digests = compute_digests()?;
+    let mut stale_sha = false;
     if let Some(port) = args.port.clone().or_else(detect_teensy_port) {
+        stale_sha = rotate_prior_if_stale(&args.artifact, &digests)?;
         println!("Running live diagnostic sweep on '{port}'...");
         run_serial_session(&port, &args.artifact, &digests)?;
     } else {
@@ -546,6 +613,7 @@ fn run_auto(args: &AutoArgs) -> SessionResult<()> {
         &digests,
         TEENSY41_BOARD,
     )?;
+    check_baseline_regression(&args.artifact, &artifact)?;
     println!(
         "Verified '{}' (board_id={:#06x}, clock={} Hz, fpu={:#04b}, discovery={} records in {} ns)",
         args.artifact.display(),
@@ -555,6 +623,12 @@ fn run_auto(args: &AutoArgs) -> SessionResult<()> {
         artifact.sweep.discovery_record_count,
         artifact.sweep.discovery_elapsed_ns
     );
+    if stale_sha {
+        return Err(format!(
+            "bad sha: '{}' was refreshed; ensure current firmware is flashed and commit it",
+            args.artifact.display()
+        ));
+    }
     Ok(())
 }
 

@@ -103,6 +103,11 @@ harness = false
 name = "classical_control"
 harness = false
 
+[[example]]
+name = "diagnostic_session"
+path = "examples/diagnostic_session/main.rs"
+test = true
+
 [profile.release]
 # Enable Link Time Optimization (LTO)
 lto = "fat" # or true for a simpler LTO, "fat" is more aggressive
