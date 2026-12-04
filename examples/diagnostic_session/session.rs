@@ -31,6 +31,18 @@ const MASKED_RUNS_PER_POINT: usize = 3;
 /// 1 ms time-base period.
 const MASKED_SPIN_US: [u64; 5] = [50, 250, 500, 750, 900];
 
+/// Maximum allowed masked `spin` slope increase (`1.0%`, §7 Table A).
+const MAX_SPIN_REGRESSION_PCT: f64 = 1.0;
+
+/// Maximum allowed `spin_unmasked` rate increase (`5.0%`, §7 Table A).
+const MAX_SPIN_UNMASKED_REGRESSION_PCT: f64 = 5.0;
+
+/// Maximum allowed stack watermark growth in bytes (§7 Table A).
+const MAX_STACK_GROWTH_BYTES: u32 = 0;
+
+/// Maximum allowed masked `tare` cycle increase (§7 Table A).
+const MAX_TARE_CYCLE_DELTA: u64 = 2;
+
 /// `recurse` depths swept for the per-frame stack fit.
 const RECURSE_DEPTHS: [u32; 3] = [4, 8, 16];
 
@@ -1010,6 +1022,150 @@ pub fn spawn_byte_reader(
     rx
 }
 
+/// Validates that `current` has not regressed beyond the §7 Table A limits
+/// relative to `baseline` (`<artifact>.old`).
+///
+/// # Errors
+/// Returns an error naming every breached regression metric.
+pub fn validate_regression_against_baseline(
+    baseline: &HardwareGateArtifact,
+    current: &HardwareGateArtifact,
+) -> SessionResult<()> {
+    let mut reasons = Vec::new();
+    let max_tare = baseline
+        .sweep
+        .tare_cycles
+        .saturating_add(MAX_TARE_CYCLE_DELTA);
+    if current.sweep.tare_cycles > max_tare {
+        reasons.push(format!(
+            "tare_cycles regressed from {} to {} (limit {})",
+            baseline.sweep.tare_cycles, current.sweep.tare_cycles, max_tare
+        ));
+    }
+
+    compare_stack_watermarks(&baseline.sweep, &current.sweep, &mut reasons);
+
+    match (
+        masked_fit(&baseline.sweep.spin_samples),
+        masked_fit(&current.sweep.spin_samples),
+    ) {
+        (Some(base_fit), Some(cur_fit)) if base_fit.alpha > 0.0 => {
+            let pct = (cur_fit.alpha - base_fit.alpha) / base_fit.alpha * 100.0;
+            if pct > MAX_SPIN_REGRESSION_PCT {
+                reasons.push(format!(
+                    "spin slope regressed from {:.4} to {:.4} cyc/iter ({pct:+.2}%, limit +{MAX_SPIN_REGRESSION_PCT:.2}%)",
+                    base_fit.alpha, cur_fit.alpha
+                ));
+            }
+        }
+        _ => reasons.push(
+            "spin slope could not be computed from baseline or current samples"
+                .to_string(),
+        ),
+    }
+
+    compare_unmasked_rates(
+        &baseline.sweep.spin_unmasked_samples,
+        &current.sweep.spin_unmasked_samples,
+        &mut reasons,
+    );
+
+    if reasons.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "hardware regression detected: {}",
+            reasons.join("; ")
+        ))
+    }
+}
+
+fn compare_stack_watermarks(
+    baseline: &DiagnosticSweep,
+    current: &DiagnosticSweep,
+    reasons: &mut Vec<String>,
+) {
+    for base in &baseline.recurse_samples {
+        match current
+            .recurse_samples
+            .iter()
+            .find(|s| s.depth == base.depth)
+        {
+            None => reasons.push(format!(
+                "recurse(depth={}) missing from current artifact",
+                base.depth
+            )),
+            Some(cur) => {
+                let limit =
+                    base.stack_peak.saturating_add(MAX_STACK_GROWTH_BYTES);
+                if cur.stack_peak > limit {
+                    reasons.push(format!(
+                        "recurse(depth={}) stack_peak regressed from {} B to {} B (limit {} B)",
+                        base.depth, base.stack_peak, cur.stack_peak, limit
+                    ));
+                }
+            }
+        }
+    }
+    for (label, base_slice, cur_slice) in [
+        ("spin", &baseline.spin_samples, &current.spin_samples),
+        (
+            "spin_unmasked",
+            &baseline.spin_unmasked_samples,
+            &current.spin_unmasked_samples,
+        ),
+    ] {
+        let base_peak =
+            base_slice.iter().map(|s| s.stack_peak).max().unwrap_or(0);
+        let cur_peak =
+            cur_slice.iter().map(|s| s.stack_peak).max().unwrap_or(0);
+        let limit = base_peak.saturating_add(MAX_STACK_GROWTH_BYTES);
+        if cur_peak > limit {
+            reasons.push(format!(
+                "{label} stack_peak regressed from {base_peak} B to {cur_peak} B (limit {limit} B)"
+            ));
+        }
+    }
+}
+
+fn compare_unmasked_rates(
+    baseline: &[SpinSample],
+    current: &[SpinSample],
+    reasons: &mut Vec<String>,
+) {
+    if baseline.is_empty() || baseline.len() != current.len() {
+        reasons.push(format!(
+            "spin_unmasked sample count mismatch (baseline={}, current={})",
+            baseline.len(),
+            current.len()
+        ));
+        return;
+    }
+    for (idx, (base, cur)) in baseline.iter().zip(current).enumerate() {
+        match (sample_rate(base), sample_rate(cur)) {
+            (Some(base_rate), Some(cur_rate)) if base_rate > 0.0 => {
+                let pct = (cur_rate - base_rate) / base_rate * 100.0;
+                if pct > MAX_SPIN_UNMASKED_REGRESSION_PCT {
+                    reasons.push(format!(
+                        "spin_unmasked[{idx}] rate regressed from {base_rate:.4} to {cur_rate:.4} cyc/iter ({pct:+.2}%, limit +{MAX_SPIN_UNMASKED_REGRESSION_PCT:.2}%)"
+                    ));
+                }
+            }
+            _ => reasons.push(format!(
+                "spin_unmasked[{idx}] rate could not be computed"
+            )),
+        }
+    }
+}
+
+fn sample_rate(sample: &SpinSample) -> Option<f64> {
+    if sample.iters == 0 {
+        return None;
+    }
+    let cycles = f64::from(u32::try_from(sample.cycles).ok()?);
+    Some(cycles / f64::from(sample.iters))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1021,6 +1177,8 @@ mod tests {
         core_clock_hz: 600_000_000,
         fpu_flags: 0b11,
     };
+
+    type DigestMutator = fn(&mut Digests);
 
     fn sample_digests() -> Digests {
         Digests {
@@ -1151,7 +1309,7 @@ mod tests {
     #[test]
     fn test_gate_fails_on_binary_digest_mismatch() {
         let artifact = valid_sample_artifact();
-        let wrong = |edit: fn(&mut Digests)| {
+        let wrong = |edit: DigestMutator| {
             let mut d = sample_digests();
             edit(&mut d);
             validate_written("digest", &artifact, &d).unwrap_err()
@@ -1294,5 +1452,64 @@ mod tests {
             ..sweep
         };
         assert!(format_sweep_report(&empty).contains("no masked baseline fit"));
+    }
+
+    #[test]
+    fn test_regression_passes_within_bounds() {
+        let base = valid_sample_artifact();
+        assert!(validate_regression_against_baseline(&base, &base).is_ok());
+
+        let mut within = base.clone();
+        within.sweep.tare_cycles =
+            base.sweep.tare_cycles.saturating_add(MAX_TARE_CYCLE_DELTA);
+        assert!(validate_regression_against_baseline(&base, &within).is_ok());
+    }
+
+    #[test]
+    fn test_regression_fails_each_metric_breach() {
+        let base = valid_sample_artifact();
+        let check = |cur: &HardwareGateArtifact, needle: &str| {
+            let err =
+                validate_regression_against_baseline(&base, cur).unwrap_err();
+            assert!(err.contains(needle), "expected '{needle}' in '{err}'");
+        };
+
+        let mut cur = base.clone();
+        cur.sweep.tare_cycles = base
+            .sweep
+            .tare_cycles
+            .saturating_add(MAX_TARE_CYCLE_DELTA + 1);
+        check(&cur, "tare_cycles");
+
+        let mut cur = base.clone();
+        cur.sweep.recurse_samples.first_mut().unwrap().stack_peak += 4;
+        check(&cur, "recurse(depth=4) stack_peak");
+
+        let mut cur = base.clone();
+        cur.sweep.recurse_samples.pop();
+        check(&cur, "missing");
+
+        let mut cur = base.clone();
+        cur.sweep.spin_samples.first_mut().unwrap().stack_peak += 4;
+        check(&cur, "spin stack_peak");
+
+        let mut cur = base.clone();
+        cur.sweep
+            .spin_unmasked_samples
+            .first_mut()
+            .unwrap()
+            .stack_peak += 4;
+        check(&cur, "spin_unmasked stack_peak");
+
+        let mut cur = base.clone();
+        for s in &mut cur.sweep.spin_samples {
+            s.cycles = u64::from(s.iters).saturating_mul(3).saturating_add(12);
+        }
+        check(&cur, "spin slope");
+
+        let mut cur = base.clone();
+        let first = cur.sweep.spin_unmasked_samples.first_mut().unwrap();
+        first.cycles = first.cycles.saturating_add(first.cycles / 10);
+        check(&cur, "spin_unmasked[0] rate");
     }
 }

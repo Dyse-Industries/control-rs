@@ -545,7 +545,7 @@ mode = "fail"
 default = false
 command = "cargo mutants"
 args = ["--json", "--no-config", "--package", "control-rs-ets", "-f", "control-rs-ets/src/comms.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-comms.out", "--", "--lib"]
-diff-trigger = ["control-rs-ets/src/comms.rs"]
+diff-trigger = ["control-rs-ets/"]
 timeout_secs = 19800
 description = "Mutation testing: control-rs-ets/src/comms.rs"
 
@@ -554,7 +554,7 @@ mode = "fail"
 default = false
 command = "cargo mutants"
 args = ["--json", "--no-config", "--package", "control-rs-ets", "-f", "control-rs-ets/src/profiler/mod.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-profiler.out", "--", "--lib"]
-diff-trigger = ["control-rs-ets/src/profiler/mod.rs"]
+diff-trigger = ["control-rs-ets/"]
 timeout_secs = 19800
 description = "Mutation testing: control-rs-ets/src/profiler/mod.rs"
 
@@ -563,7 +563,7 @@ mode = "fail"
 default = false
 command = "cargo mutants"
 args = ["--json", "--no-config", "--package", "control-rs-ets", "--all-features", "-f", "control-rs-ets/src/server.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-server.out", "--", "--lib"]
-diff-trigger = ["control-rs-ets/src/server.rs"]
+diff-trigger = ["control-rs-ets/"]
 timeout_secs = 19800
 description = "Mutation testing: control-rs-ets/src/server.rs"
 
@@ -572,7 +572,7 @@ mode = "fail"
 default = false
 command = "cargo mutants"
 args = ["--json", "--no-config", "--package", "control-rs-ets", "-f", "control-rs-ets/src/settings.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-settings.out", "--", "--lib"]
-diff-trigger = ["control-rs-ets/src/settings.rs"]
+diff-trigger = ["control-rs-ets/"]
 timeout_secs = 19800
 description = "Mutation testing: control-rs-ets/src/settings.rs"
 
@@ -581,7 +581,7 @@ mode = "fail"
 default = false
 command = "cargo mutants"
 args = ["--json", "--no-config", "--package", "control-rs-ets", "-f", "control-rs-ets/src/util.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-util.out", "--", "--lib"]
-diff-trigger = ["control-rs-ets/src/util.rs"]
+diff-trigger = ["control-rs-ets/"]
 timeout_secs = 19800
 description = "Mutation testing: control-rs-ets/src/util.rs"
 
