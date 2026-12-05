@@ -71,8 +71,8 @@ provide **checked** (returning `Option<&T>` / `Option<T>`) and **unchecked**
     - Conversion to dense (`ToDenseStorage`) and between compressed layouts
       (`ToCsrStorage`, `ToCscStorage`) across dense, packed, and sparse
       backends. Recovering a structured layout from a dense operand is a
-      projection, not a conversion: it selects a part and discards the rest,
-      so the caller names the part. Projecting then converting back to dense
+      projection, not a conversion: it selects a part and discards the rest;
+      the caller names the part. Projecting then converting back to dense
       reproduces the selected part and the layout tags that named it.
     - Generic scalar support (`T: Scalar`) across real primitives, fixed-point (
       `Quantized`), and complex numbers (`Complex<T>`), enforcing conjugate

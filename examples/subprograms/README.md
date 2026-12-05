@@ -33,8 +33,8 @@ limitations.
 ## Run the smoke binary
 
 `cd` into the crate. Host packages use the host triple. `thumbv7em` and
-`riscv32imac` set `build.target` and a QEMU `runner` in `.cargo/config.toml`,
-so `cargo run` is sufficient.
+`riscv32imac` set `build.target` and a QEMU `runner` in `.cargo/config.toml`;
+`cargo run` is sufficient.
 
 ```bash
 cd examples/subprograms/aarch64

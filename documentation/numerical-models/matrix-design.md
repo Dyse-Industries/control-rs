@@ -864,8 +864,8 @@ bypassed for two primary reasons:
 2. **Custom `Zero` and `One` traits**: expose associated constants (`T::ZERO`/
    `T::ONE`).
 3. **Audit Footprint**: Complete auditing of dependency source code is
-   difficult with more dependencies. `nalgebra` has many
-   dependencies.
+   difficult with more dependencies. `nalgebra` brings a large
+   dependency tree.
 
 While `nalgebra` was bypassed as a direct dependency, the matrix architecture is
 a direct adaptation of `nalgebra`'s design. Key design structures, trait

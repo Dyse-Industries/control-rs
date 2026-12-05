@@ -9,7 +9,7 @@
 ## Context
 
 Control recurrences (filter sections, controller integrators, matrix
-products) sum many products and narrow the result once. A chain of
+products) sum multiple products and narrow the result once. A chain of
 `saturating_mul` and `saturating_add` on a fixed-point or integer type rounds
 and clamps every term, so a partial sum that leaves the range clamps a result
 that would have returned inside it, and a `Fixed` section output rounds up to

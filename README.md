@@ -1,8 +1,11 @@
 # control-rs
 
-`control-rs` is a `#![no_std]`-first Rust library for numerical
-modeling, control synthesis, and real-time execution, targeting autonomous
-systems, robotics, and bare-metal embedded flight computers.
+`control-rs` is a `#![no_std]` Rust library for numerical modeling, control
+synthesis and real-time execution.
+
+Alongside the control theory, it provides the on-target test server and
+verification harness to prove your controllers work on real silicon, not just in
+simulation.
 
 ---
 
@@ -159,10 +162,16 @@ fn main() {
 
     // The same design runs per sample on the target, with output limits.
     let mut pid = Pid::new(PidParams {
-        kp: 1.5, ki: 0.8, kd: 0.4, tf: 0.05, h: 0.01,
-        u_min: -1.0, u_max: 1.0, anti_windup: AntiWindup::Clamping,
+        kp: 1.5,
+        ki: 0.8,
+        kd: 0.4,
+        tf: 0.05,
+        h: 0.01,
+        u_min: -1.0,
+        u_max: 1.0,
+        anti_windup: AntiWindup::Clamping,
     })
-    .expect("valid parameters");
+        .expect("valid parameters");
     let u = pid.step(0.8, 0.0);
 }
 ```
@@ -174,10 +183,10 @@ design-to-firmware path.
 
 ## Control Toolboxes
 
-| Module                                              | Status  | Provides                                                                                                                                                                                                                                   |
-|:----------------------------------------------------|:--------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Module                                                  | Status  | Provides                                                                                                                                                                                                                                                                                                                  |
+|:--------------------------------------------------------|:--------|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **[`classical_control`](src/classical_control/mod.rs)** | Shipped | Root locus, Routh-Hurwitz, frequency response, Nyquist encirclements, gain/phase/delay margins, step metrics, PID/lead/lag compensators, direct-form and second-order-section realizations in float or fixed point, discrete PID with anti-windup ([design](documentation/control-toolboxes/classical-control-design.md)) |
-| `modern_control`, `robust_control`, `nonlinear_control` | Planned | Placeholders for the toolboxes in the [roadmap](documentation/roadmap.md)                                                                                                                                                                   |
+| `modern_control`, `robust_control`, `nonlinear_control` | Planned | Placeholders for the toolboxes in the [roadmap](documentation/roadmap.md)                                                                                                                                                                                                                                                 |
 
 ---
 
@@ -214,9 +223,7 @@ Architecture-specific subprogram crates under [
 |:---------------------------------------------------------------|:------------------------------------------------------|:---------------------------------------------------------------------------------------------------|
 | `control-rs` (this crate)                                      | Math core and numerical models                        | [math](documentation/README.md#math), [numerical-models](documentation/README.md#numerical-models) |
 | [`control-rs-ets`](control-rs-ets/README.md)                   | Target-side Embedded Test Server                      | [ets](documentation/README.md#ets)                                                                 |
-| [`control-rs-macros`](control-rs-macros/README.md)             | ETS suite and entrypoint macros                       | [macros-design](documentation/macros/macros-design.md)                                             |
-| [`control-rs-ets-host`](control-rs-ets-host/README.md)         | Host transport, framing and headless runner           | [ets-host-design](documentation/ets-host/ets-host-design.md)                                       |
-| [`control-rs-tui`](control-rs-tui/README.md)                   | Interactive ETS terminal console                      | [tui-design](documentation/tui/tui-design.md)                                                      |
+| [`control-rs-macros`](control-rs-macros/README.md)             | ETS suite and entrypoint macros                       | [macros-design](documentation/ets/macros-design.md)                                                |
 | [`control-rs-ci`](control-rs-ci/README.md)                     | Quality gate runner and report aggregator             | [ci-design](documentation/ci/ci-design.md)                                                         |
 | [`control-rs-compare`](control-rs-compare/README.md)           | HDF5 cross-comparison engine                          | [cross-compare-design](documentation/vv/cross-compare-design.md)                                   |
 | [`control-rs-verification`](control-rs-verification/README.md) | Rust emitters and Python oracles for cross-validation | [cross-compare-design](documentation/vv/cross-compare-design.md)                                   |
