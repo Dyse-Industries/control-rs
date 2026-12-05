@@ -362,6 +362,7 @@ mod tests {
 
     #[test]
     fn test_handle_failure_comms_disabled() {
+        let _guard = crate::test_support::lock_current_indices();
         let comms = MockComms::with_commands(&[]);
         let mut context =
             Context::new(comms, ScriptedProfiler::default(), dummy_board());
@@ -375,6 +376,7 @@ mod tests {
 
     #[test]
     fn test_handle_failure_comms_idle() {
+        let _guard = crate::test_support::lock_current_indices();
         CURRENT_SUITE.set_idle();
         CURRENT_TEST.set_idle();
         let comms = MockComms::with_commands(&[Command::TryReset]);
@@ -407,6 +409,7 @@ mod tests {
 
     #[test]
     fn test_handle_failure_comms_active() {
+        let _guard = crate::test_support::lock_current_indices();
         CURRENT_SUITE.set_active(1);
         CURRENT_TEST.set_active(2);
         let comms = MockComms::with_commands(&[Command::TryReset]);
@@ -462,6 +465,7 @@ mod tests {
 
     #[test]
     fn test_handle_exception_fn() {
+        let _guard = crate::test_support::lock_current_indices();
         let comms = MockComms::with_commands(&[]);
         let mut context =
             Context::new(comms, ScriptedProfiler::default(), dummy_board());

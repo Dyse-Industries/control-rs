@@ -192,3 +192,11 @@ impl CPUProfiler for ScriptedProfiler {
         panic!("reset");
     }
 }
+
+/// Serializes host unit tests that read or mutate the process-global
+/// `CURRENT_SUITE` and `CURRENT_TEST` indicators.
+pub fn lock_current_indices() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

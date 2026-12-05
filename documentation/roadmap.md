@@ -11,7 +11,7 @@ work follows both tracks.
 
 - [x] **PR1**: Workspace Foundations & Strict Lint Baseline
 - [x] **PR2**: ETS Host Extraction & Terminal Dashboard
-  ([#55](https://github.com/Dyse-Industries/control-rs/pull/55); [ets-host](ets/ets-host-design.md))
+  ([#55](https://github.com/Dyse-Industries/control-rs/pull/55))
 - [x] **PR3**: CI Quality Gate Infrastructure (`control-rs-ci`)
   ([#58](https://github.com/Dyse-Industries/control-rs/pull/58); [ci](ci/ci-design.md))
     - [x] **PR3-1**: Multi-Oracle Differential Test Harness
@@ -121,21 +121,21 @@ until its design is approved, implemented and `cargo ci` is green.
 The authoritative lead design document for the target-side runtime is
 `documentation/ets/embedded-test-server-design.md`.
 
-- [ ] **ETS-1**: Target Runtime, Suites, Profiler & Wire Protocol (`control-rs-ets`,
+- [ ] **ETS-1**: Target Runtime, Suites, Profiler, Comms & Executive (`control-rs-ets`,
   `control-rs-macros`)
-    - Branch: `mdsdev/ets-1-suites-profiler` (combining ETS-1 and ETS-2)
+    - Branch: `mdsdev/ets-1-suites-profiler-macros-comms-executor`
     - Design: `ets/embedded-test-server-design.md`, `ets/cpu-profiler-design.md`,
-      `ets/test-suite-design.md`, `ets/macros-design.md`, `ets/host-comm-design.md`
+      `ets/test-suite-design.md`, `ets/macros-design.md`, `ets/host-comm-design.md`,
+      `ets/ets-executive-design.md`
     - Scope: Suites, macros, profiler backends (Cortex-M and RISC-V), ETS executive
-      context/dispatch, `HostComms` wire framing, and isolated component examples
-- [ ] **ETS-2**: Target Executive, Host Session & Frontends (`control-rs-ets`,
-  `control-rs-ets-host`, `control-rs-tui`, `control-rs-ci`)
-    - Branch: `mdsdev/ets-3-target-server` (combining ETS-3, ETS-4, and ETS-5; base: `main` after ETS-1)
-    - Design: `adr/0002-single-job-executive-for-ets-and-hil.md`,
-      `ets/ets-executive-design.md`, `ets/ets-host-design.md`
-    - Scope: Single-job target executive with hardware watchdog integration,
-      host `Session<L>` abstraction with transport drivers, headless runner, and
-      terminal user interface (TUI) dashboard driving `Session`; integration
+      context/dispatch, `HostComms` wire framing, and diagnostic/QEMU/Teensy 4.1
+      verification examples
+- [ ] **ETS-2**: Host Session, Transport Drivers & Frontends (`control-rs-ets-host`,
+  `control-rs-tui`, `control-rs-ci`)
+    - Branch: `mdsdev/ets-2-host-session` (base: `main` after ETS-1)
+    - Design: host session and TUI design docs (to be drafted)
+    - Scope: Host `Session<L>` abstraction with transport drivers, headless runner,
+      and terminal user interface (TUI) dashboard driving `Session`; integration
       examples covering ConOps scenarios in QEMU and mock targets
 - [ ] **ETS-3**: Hardware Showcase Board Examples (`examples/teensy4`,
   `examples/xiao_nrf52840`, `examples/esp32c6`)
@@ -171,4 +171,4 @@ The authoritative lead design document for the target-side runtime is
 - Concurrent multi-task runs on one target
 - HDF5 logging in the ETS host
 - Layer 1/2+ hardware-in-the-loop harness design
-- Range-valued property tests ([ets-prop-test](vv/ets-prop-test-design.md))
+- Range-valued property tests
