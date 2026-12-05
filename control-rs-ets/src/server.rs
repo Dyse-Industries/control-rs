@@ -924,6 +924,7 @@ mod tests {
 
     #[test]
     fn test_server_metric_report_flush_error() {
+        let _guard = crate::test_support::lock_current_indices();
         let comms = MockComms {
             fail_flush: true,
             ..MockComms::with_commands(&[])
@@ -1110,6 +1111,7 @@ mod tests {
 
     #[test]
     fn test_suite_limits() {
+        let _guard = crate::test_support::lock_current_indices();
         let resolved_0 = Server::<MockComms, MockProfiler>::resolve_suite_with(
             SUITES, 0, true,
         );
@@ -1156,6 +1158,7 @@ mod tests {
 
     #[test]
     fn test_server_out_of_bounds() {
+        let _guard = crate::test_support::lock_current_indices();
         let comms = MockComms::with_commands(&[
             Command::RunExecutable {
                 suite_id: 99,
@@ -1199,6 +1202,7 @@ mod tests {
 
     #[test]
     fn test_server_run_test() {
+        let _guard = crate::test_support::lock_current_indices();
         TEST_CALLED.store(false, Ordering::SeqCst);
         let user_suite_id = u16::from(cfg!(feature = "diagnostics"));
         let comms = MockComms::with_commands(&[Command::RunExecutable {
@@ -1241,6 +1245,7 @@ mod tests {
 
     #[test]
     fn test_server_profile_arms() {
+        let _guard = crate::test_support::lock_current_indices();
         let sid = u16::from(cfg!(feature = "diagnostics"));
         let rows = [
             (0u16, 1usize, true),
@@ -1483,6 +1488,7 @@ mod tests {
 
     #[test]
     fn test_server_diagnostic_suite_out_of_bounds() {
+        let _guard = crate::test_support::lock_current_indices();
         let mut server = Server::new(
             Context::new(
                 MockComms::with_commands(&[]),
