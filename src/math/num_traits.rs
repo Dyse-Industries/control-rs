@@ -397,7 +397,7 @@ pub trait Float:
     /// | `y < 0, x = 0` | `-π / 2` |
     /// | `y = 0, x = 0` | `0` (Undefined*) |
     ///
-    /// *Note: Many implementations return 0 for origin coordinates to avoid NaNs
+    /// *Note: Implementations often return 0 for origin coordinates to avoid NaNs
     /// in real-time control loops.*
     #[must_use]
     fn atan2(self, x: Self) -> Self {
@@ -596,8 +596,8 @@ pub trait Scalar:
 /// Multiply accumulate with a single narrowing.
 ///
 /// A chain `from_acc(mac(mac(to_acc(c), a1, b1), a2, b2))` holds every term
-/// in `Acc` and rounds and saturates once in `from_acc`, however many terms
-/// it holds. Floats accumulate in `Self` with an unfused multiply and add;
+/// in `Acc` and rounds and saturates once in `from_acc` regardless of the term
+/// count. Floats accumulate in `Self` with an unfused multiply and add;
 /// integers accumulate exact products in a doubled-width integer; `Fixed`
 /// accumulates at scale `2 * SHIFT`; `Complex<T>` accumulates in
 /// `Complex<T::Acc>`. The trait is open: a type outside the crate may

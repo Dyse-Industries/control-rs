@@ -1,0 +1,142 @@
+{
+  "firmware_sha256": "5853643d344484422e95704a023ed7e3db056786f8c4f829383efb495d1c08b5",
+  "host_runner_sha256": "5e1eec216bcbcfff975cb2c6f068f08b0ed9469daa80c4977769b42a5635e377",
+  "lockfile_sha256": "389e33495a7bfb14f0f572fb423c9793ef7f72833f57320aed304238bd7fb346",
+  "exception_captured": true,
+  "panic_captured": true,
+  "board_id": 1025,
+  "core_clock_hz": 600000000,
+  "discovery_elapsed_ns": 3720750,
+  "discovery_record_count": 19,
+  "fpu_flags": 3,
+  "recurse_samples": [
+    {
+      "depth": 4,
+      "stack_peak": 96
+    },
+    {
+      "depth": 8,
+      "stack_peak": 160
+    },
+    {
+      "depth": 16,
+      "stack_peak": 288
+    }
+  ],
+  "setting_echo_ok": true,
+  "spin_samples": [
+    {
+      "cycles": 28900,
+      "iters": 14409,
+      "stack_peak": 28,
+      "time_ns": 48241
+    },
+    {
+      "cycles": 28900,
+      "iters": 14409,
+      "stack_peak": 28,
+      "time_ns": 48241
+    },
+    {
+      "cycles": 28900,
+      "iters": 14409,
+      "stack_peak": 28,
+      "time_ns": 48241
+    },
+    {
+      "cycles": 144174,
+      "iters": 72046,
+      "stack_peak": 28,
+      "time_ns": 240365
+    },
+    {
+      "cycles": 144174,
+      "iters": 72046,
+      "stack_peak": 28,
+      "time_ns": 240365
+    },
+    {
+      "cycles": 144174,
+      "iters": 72046,
+      "stack_peak": 28,
+      "time_ns": 240365
+    },
+    {
+      "cycles": 288266,
+      "iters": 144092,
+      "stack_peak": 28,
+      "time_ns": 480518
+    },
+    {
+      "cycles": 288266,
+      "iters": 144092,
+      "stack_peak": 28,
+      "time_ns": 480518
+    },
+    {
+      "cycles": 288266,
+      "iters": 144092,
+      "stack_peak": 28,
+      "time_ns": 480518
+    },
+    {
+      "cycles": 432358,
+      "iters": 216138,
+      "stack_peak": 28,
+      "time_ns": 720671
+    },
+    {
+      "cycles": 432358,
+      "iters": 216138,
+      "stack_peak": 28,
+      "time_ns": 720671
+    },
+    {
+      "cycles": 432358,
+      "iters": 216138,
+      "stack_peak": 28,
+      "time_ns": 720671
+    },
+    {
+      "cycles": 518812,
+      "iters": 259365,
+      "stack_peak": 28,
+      "time_ns": 864761
+    },
+    {
+      "cycles": 518812,
+      "iters": 259365,
+      "stack_peak": 28,
+      "time_ns": 864761
+    },
+    {
+      "cycles": 518812,
+      "iters": 259365,
+      "stack_peak": 28,
+      "time_ns": 864761
+    }
+  ],
+  "spin_unmasked_samples": [
+    {
+      "cycles": 5764108,
+      "iters": 2881844,
+      "stack_peak": 72,
+      "time_ns": 9606921
+    },
+    {
+      "cycles": 28820154,
+      "iters": 14409221,
+      "stack_peak": 72,
+      "time_ns": 48033665
+    },
+    {
+      "cycles": 115280382,
+      "iters": 57636887,
+      "stack_peak": 72,
+      "time_ns": 192134045
+    }
+  ],
+  "tare_cycles": 20,
+  "tare_time_ns": 108,
+  "type_mismatch_rejected": true
+}

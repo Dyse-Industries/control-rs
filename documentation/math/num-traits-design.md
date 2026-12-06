@@ -340,8 +340,8 @@ Consequences:
 
 `MulAcc` is the accumulation primitive for recurrences such as filter and
 controller realizations (`classical-control-design.md` §4.9). A chain
-`from_acc(mac(mac(to_acc(c), a_1, b_1), a_2, b_2))` narrows once, however
-many terms it holds, so the accumulator type decides both headroom and
+`from_acc(mac(mac(to_acc(c), a_1, b_1), a_2, b_2))` narrows once regardless
+of the term count, so the accumulator type decides both headroom and
 rounding count:
 
 ```rust
@@ -581,7 +581,7 @@ for Complex<T>`). Every implementor must name `Real` and provide
    off `Scalar`; division kernels use `SaturatingDiv` (total) and callers
    that must detect `/0` use `TryDiv` (`math::ops`). A future `NonZero<T>`-gated
    `SafeDiv` for
-   validate-once/divide-many hot loops is out of scope and
+   validate-once, repeated-division hot loops is out of scope and
    needs its own design pass. Generic `NonZero<T>` itself is stable (Rust
    stabilized `generic_nonzero` after RFC 2307 replaced a single generic
    wrapper with twelve concrete per-primitive types) (Reitermarkus, 2024; RFC
