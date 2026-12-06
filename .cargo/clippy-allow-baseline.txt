@@ -4,7 +4,6 @@
 Cargo.toml clippy::inline_always 1
 control-rs-ets/src/comms.rs clippy::type_complexity 1
 control-rs-ets/src/lib.rs clippy::multiple_crate_versions 1
-control-rs-ets/src/profiler.rs clippy::empty_loop 2
 control-rs-ets/src/server.rs clippy::type_complexity 3
 control-rs-ets/src/settings.rs clippy::arbitrary_source_item_ordering 1
 control-rs-ets/src/util.rs clippy::too_many_arguments 1

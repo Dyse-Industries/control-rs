@@ -591,8 +591,7 @@ meeting the audit-footprint and `const fn`-on-stable-Rust requirements.
 6. **Carnelos, M., Pasti, F., & Bellotto, N. (2024).** MicroFlow: An Efficient
    Rust-Based Inference Engine for TinyML. _arXiv:2409.19432_. - Ahead-of-time
    model-to-static-Rust-code compilation precedent (§4.13).
-7. **Weiser, A., & Zarantonello, S. E. (1988).** A Note on Piecewise Linear and
-   Multilinear Table Interpolation in Many Dimensions. _Mathematics of
+7. **Weiser, A., & Zarantonello, S. E. (1988).** "A Note on Piecewise Linear and Multilinear Table Interpolation in Many Dimensions." _Mathematics of
    Computation_, 50(181), 189–196. - Canonical formalization of the multilinear
    grid-interpolation primitive (§4.7).
 8. **Koo, S. M., & Sands, T. (2024).** Bilinear Interpolation of

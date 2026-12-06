@@ -1,15 +1,14 @@
 [package]
 name = "teensy4"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 
 [dependencies]
 control-rs = { path = "../.." }
-control-rs-ets = { path = "../../control-rs-ets" }
+control-rs-ets = { path = "../../control-rs-ets", features = ["diagnostics-fault"] }
 control-rs-macros = { path = "../../control-rs-macros" }
 cortex-m = "0.7"
 cortex-m-rt = "0.7"
-postcard = { version = "1.0", default-features = false }
 usb-device = "0.2"
 usbd-serial = "0.1"
 
@@ -33,5 +32,3 @@ panic = "abort"
 panic = "abort"
 
 [workspace]
-
-

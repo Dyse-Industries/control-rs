@@ -66,6 +66,8 @@ impl HostComms for UartComms {
 struct SystemCPUUtils;
 
 impl CPUProfiler for SystemCPUUtils {
+    type Cycles = u64;
+
     fn get_cycles(&self) -> u64 {
         get_cycles()
     }
@@ -115,6 +117,13 @@ fn setup() -> Context<UartComms, SystemCPUUtils> {
     )
 }
 ```
+
+## Examples
+
+Host-executable demonstration examples live under `examples/`:
+
+- `cargo run -p control-rs-ets --example cpu_profiler`: Demonstrates `CPUProfiler` trait hooks and stack watermarking.
+- `cargo run -p control-rs-ets --example ets_suite`: Demonstrates `#[ets_suite]` module macro transformation, inferred test cases, typed parameters, and zero-allocation execution.
 
 ## QA / Testing
 

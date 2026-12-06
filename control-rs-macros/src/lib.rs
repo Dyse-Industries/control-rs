@@ -2,7 +2,7 @@
 //!
 //! | Macro | Generates |
 //! |:--|:--|
-//! | `#[ets_suite]` | Suite descriptor and case registration in `.ets_test_suites` |
+//! | `#[ets_suite]` | Suite descriptor, constants, settings, and case registration in `.ets_test_suites` |
 //! | `#[ets_setup]` | Target `main` that runs the server with the returned `Context` |
 //! | `ets_entrypoint!` | Target `main` for a given setup function |
 //! | `ets_panic!` | Panic handler that reports the failure to the host and resets |
@@ -13,12 +13,66 @@
 #![allow(unused_extern_crates)]
 
 extern crate proc_macro;
+
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
-use syn::{Item, ItemFn, ItemMod, ItemStatic, parse_quote};
+use syn::{Item, ItemConst, ItemFn, ItemMod, ItemStatic, parse_quote};
 
-/// Type alias for a test function's identifier and its description.
-type TestFnInfo = (syn::Ident, String);
+/// Parsed compile-time constant metadata for `ConstantDescriptor` emission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConstSpec {
+    /// Extracted doc comment string (truncated to 160 chars).
+    doc: String,
+    /// Constant identifier.
+    ident: syn::Ident,
+    /// `SettingValue` enum variant name (for example, `"U32"` or `"F32"`).
+    variant: &'static str,
+}
+
+/// Profiling isolation mode parsed from `#[ets_profile(...)]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProfileArm {
+    /// Interrupts masked, cycle/time/stack metrics reported (`Profile::Full`).
+    Full,
+    /// No interrupt masking, no stack painting, no `MetricReport` (`Profile::Off`).
+    Off,
+    /// Interrupts unmasked, cycle/time/stack metrics reported (`Profile::Unmasked`).
+    Unmasked,
+}
+
+/// Parsed mutable setting metadata for `TripleBuffer<T>` and `Setting::new` emission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SettingSpec {
+    /// Extracted doc comment string (truncated to 160 chars).
+    doc: String,
+    /// Static setting identifier.
+    ident: syn::Ident,
+}
+
+/// Aggregated inferred items inside an `#[ets_suite]` module.
+#[derive(Default)]
+struct SuiteItems {
+    /// Inferred compile-time constants.
+    constants: Vec<ConstSpec>,
+    /// Inferred triple-buffered settings.
+    settings: Vec<SettingSpec>,
+    /// Inferred zero-argument test cases.
+    tests: Vec<TestCaseSpec>,
+}
+
+/// Parsed test function metadata for `ExecDescriptor` emission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TestCaseSpec {
+    /// Extracted doc comment string (truncated to 160 chars).
+    doc: String,
+    /// Function identifier.
+    ident: syn::Ident,
+    /// Profiling arm for the executable.
+    profile: ProfileArm,
+}
+
+/// Result alias for optional parsed test case metadata.
+type TestCaseResult = syn::Result<Option<TestCaseSpec>>;
 
 /// Helper to extract doc comments from syn attributes, strip compiler-injected leading space,
 /// and truncate to a maximum of 160 characters (appending `...` if truncated).
@@ -50,10 +104,9 @@ fn extract_doc_string(attrs: &[syn::Attribute]) -> String {
     }
 }
 
-/// Checks if a given `syn::Type` is a supported primitive setting.
-/// Returns the corresponding Atomic wrapper type name if matched.
-fn get_atomic_wrapper_name(ty: &syn::Type) -> Option<&'static str> {
-    // Ensure the type is a standard path (for example, `u8` or `std::primitive::u8`)
+/// Checks if a given `syn::Type` is a supported primitive setting or constant type.
+/// Returns the corresponding `SettingValue` variant name if matched.
+fn setting_value_variant_name(ty: &syn::Type) -> Option<&'static str> {
     let path = match ty {
         syn::Type::Path(type_path) if type_path.qself.is_none() => {
             &type_path.path
@@ -61,109 +114,154 @@ fn get_atomic_wrapper_name(ty: &syn::Type) -> Option<&'static str> {
         _ => return None,
     };
 
-    // Extract the last segment (the actual type name)
     let ident = &path.segments.last()?.ident;
 
-    // Convert to string and match in O(1)
     match ident.to_string().as_str() {
-        "u8" => Some("AtomicU8Setting"),
-        "u16" => Some("AtomicU16Setting"),
-        "u32" => Some("AtomicU32Setting"),
-        "u64" => Some("AtomicU64Setting"),
-        "i8" => Some("AtomicI8Setting"),
-        "i32" => Some("AtomicI32Setting"),
-        "bool" => Some("AtomicBoolSetting"),
-        "f32" => Some("AtomicF32Setting"),
+        "u8" => Some("U8"),
+        "u16" => Some("U16"),
+        "u32" => Some("U32"),
+        "u64" => Some("U64"),
+        "i8" => Some("I8"),
+        "i32" => Some("I32"),
+        "bool" => Some("Bool"),
+        "f32" => Some("F32"),
         _ => None,
     }
 }
 
-/// If the static item matches a supported atomic setting type,
-/// mutates it into the corresponding `AtomicSetting` static definition and returns its identifier.
-fn process_static_setting(item_static: &mut ItemStatic) -> Option<syn::Ident> {
-    // 1. Search phase: Delegate to the helper function
-    let atomic_type_str_option = get_atomic_wrapper_name(&item_static.ty);
+/// If the `const` item has a supported primitive type, returns its `ConstSpec`
+/// for registration in the suite's `CONSTANTS` slice.
+fn process_const_descriptor(item_const: &ItemConst) -> Option<ConstSpec> {
+    let variant = setting_value_variant_name(&item_const.ty)?;
+    let doc = extract_doc_string(&item_const.attrs);
+    Some(ConstSpec {
+        doc,
+        ident: item_const.ident.clone(),
+        variant,
+    })
+}
 
-    // 2. Mutation phase: If matched, clone required fields and overwrite
-    if let Some(atomic_type_str) = atomic_type_str_option {
-        let vis = item_static.vis.clone();
-        let name_ident = item_static.ident.clone();
-        let init_expr = item_static.expr.clone();
-        let attrs = item_static.attrs.clone();
+/// If the `static` item matches a supported primitive setting type, rewrites it
+/// into a `TripleBuffer<T>` static and returns its `SettingSpec`.
+fn process_static_setting(item_static: &mut ItemStatic) -> Option<SettingSpec> {
+    setting_value_variant_name(&item_static.ty)?;
 
-        let setting_doc = extract_doc_string(&attrs);
-        let atomic_type_ident = format_ident!("{}", atomic_type_str);
+    let vis = item_static.vis.clone();
+    let name_ident = item_static.ident.clone();
+    let ty = (*item_static.ty).clone();
+    let init_expr = item_static.expr.clone();
+    let attrs = item_static.attrs.clone();
+    let setting_doc = extract_doc_string(&attrs);
 
-        let new_static: ItemStatic = parse_quote! {
-            #(#attrs)*
-            #vis static #name_ident: ::control_rs_ets::settings::#atomic_type_ident =
-                ::control_rs_ets::settings::#atomic_type_ident::new(stringify!(#name_ident), #setting_doc, #init_expr);
-        };
+    let new_static: ItemStatic = parse_quote! {
+        #(#attrs)*
+        #vis static #name_ident: ::control_rs_ets::settings::TripleBuffer<#ty> =
+            ::control_rs_ets::settings::TripleBuffer::new(#init_expr);
+    };
 
-        *item_static = new_static;
+    *item_static = new_static;
 
-        return Some(name_ident);
+    Some(SettingSpec {
+        doc: setting_doc,
+        ident: name_ident,
+    })
+}
+
+/// Parses and strips `#[ets_profile(...)]` attributes from a function.
+fn extract_and_strip_profile_attr(
+    attrs: &mut Vec<syn::Attribute>,
+) -> syn::Result<ProfileArm> {
+    let mut profile = ProfileArm::Full;
+    let mut keep = Vec::with_capacity(attrs.len());
+
+    for attr in attrs.drain(..) {
+        if attr.path().is_ident("ets_profile") {
+            let arg: syn::Ident = attr.parse_args().map_err(|_| {
+                syn::Error::new_spanned(
+                    &attr,
+                    "expected `#[ets_profile(unmasked)]` or `#[ets_profile(off)]`",
+                )
+            })?;
+            match arg.to_string().as_str() {
+                "unmasked" => profile = ProfileArm::Unmasked,
+                "off" => profile = ProfileArm::Off,
+                _ => {
+                    return Err(syn::Error::new_spanned(
+                        &arg,
+                        "unrecognized ets_profile mode; expected `unmasked` or `off`",
+                    ));
+                }
+            }
+        } else {
+            keep.push(attr);
+        }
     }
 
-    None
+    *attrs = keep;
+    Ok(profile)
 }
 
 /// If the function is a test executable (`fn()` and does not start with `_`),
-/// extracts its identifier and doc comments.
+/// extracts its identifier, doc comments, and optional `#[ets_profile(...)]` mode.
 ///
 /// Parameterized functions are helpers: `ExecDescriptor::test_fn` is `fn()`, so
-/// registering them fails QEMU/`no_std` compilation with E0308.
-fn process_test_fn(item_fn: &ItemFn) -> Option<TestFnInfo> {
+/// registering them fails compilation with E0308.
+fn process_test_fn(item_fn: &mut ItemFn) -> TestCaseResult {
+    let profile = extract_and_strip_profile_attr(&mut item_fn.attrs)?;
     let fn_name = &item_fn.sig.ident;
     let fn_name_str = fn_name.to_string();
     if fn_name_str.starts_with('_') || !item_fn.sig.inputs.is_empty() {
-        None
+        Ok(None)
     } else {
         let test_doc = extract_doc_string(&item_fn.attrs);
-        Some((fn_name.clone(), test_doc))
+        Ok(Some(TestCaseSpec {
+            doc: test_doc,
+            ident: fn_name.clone(),
+            profile,
+        }))
     }
 }
 
-/// Generates the static descriptor items to append to the module.
+/// Generates the static descriptor items to append to an `#[ets_suite]` module.
 fn generate_suite_descriptors(
     suite_name: &str,
     suite_doc: &str,
-    tests: &[TestFnInfo],
-    settings: &[syn::Ident],
-) -> [Item; 4] {
-    let test_descriptors = tests.iter().map(|(t, doc)| {
-        quote! {
-            ::control_rs_ets::ExecDescriptor {
-                name: stringify!(#t),
-                description: #doc,
-                test_fn: #t,
-            }
-        }
+    suite_items: &SuiteItems,
+) -> [Item; 5] {
+    let test_descriptors = suite_items.tests.iter().map(|t| {
+        let (ident, doc) = (&t.ident, &t.doc);
+        let prof = match t.profile {
+            ProfileArm::Full => quote!(::control_rs_ets::Profile::Full),
+            ProfileArm::Unmasked => quote!(::control_rs_ets::Profile::Unmasked),
+            ProfileArm::Off => quote!(::control_rs_ets::Profile::Off),
+        };
+        quote!(::control_rs_ets::ExecDescriptor { description: #doc, name: stringify!(#ident), profile: #prof, test_fn: #ident })
     });
-
-    let setting_ptrs = settings.iter().map(|s| {
-        quote! {
-            &#s
-        }
+    let const_descriptors = suite_items.constants.iter().map(|c| {
+        let (ident, doc, var) = (&c.ident, &c.doc, format_ident!("{}", c.variant));
+        quote!(::control_rs_ets::ConstantDescriptor { description: #doc, name: stringify!(#ident), value: ::control_rs_ets::settings::SettingValue::#var(#ident) })
     });
-
+    let setting_descriptors = suite_items.settings.iter().map(|s| {
+        let (ident, doc) = (&s.ident, &s.doc);
+        quote!(::control_rs_ets::settings::Setting::new(stringify!(#ident), #doc, &#ident))
+    });
+    let (n_tests, n_consts, n_settings) = (
+        suite_items.tests.len(),
+        suite_items.constants.len(),
+        suite_items.settings.len(),
+    );
     [
+        parse_quote!(static EXECUTABLES: [::control_rs_ets::ExecDescriptor; #n_tests] = [#(#test_descriptors),*];),
+        parse_quote!(static CONSTANTS: [::control_rs_ets::ConstantDescriptor; #n_consts] = [#(#const_descriptors),*];),
+        parse_quote!(static SETTINGS: [::control_rs_ets::Setting; #n_settings] = [#(#setting_descriptors),*];),
         parse_quote! {
-            static EXECUTABLES: &[::control_rs_ets::ExecDescriptor] = &[
-                #(#test_descriptors),*
-            ];
-        },
-        parse_quote! {
-            static SETTINGS: &[&dyn ::control_rs_ets::Setting] = &[
-                #(#setting_ptrs),*
-            ];
-        },
-        parse_quote! {
-            static SUITE_DESCRIPTOR: ::control_rs_ets::SuiteDescriptor = ::control_rs_ets::SuiteDescriptor {
-                name: #suite_name,
+            /// Static descriptor for this ETS test suite.
+            pub static SUITE_DESCRIPTOR: ::control_rs_ets::SuiteDescriptor = ::control_rs_ets::SuiteDescriptor {
+                constants: &CONSTANTS,
                 description: #suite_doc,
-                executables: EXECUTABLES,
-                settings: SETTINGS,
+                executables: &EXECUTABLES,
+                name: #suite_name,
+                settings: &SETTINGS,
             };
         },
         parse_quote! {
@@ -192,32 +290,32 @@ fn ets_suite_impl(item: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     let suite_name = item_mod.ident.to_string();
     let suite_doc = extract_doc_string(&item_mod.attrs);
 
-    let mut tests = Vec::new();
-    let mut settings = Vec::new();
+    let mut suite_items = SuiteItems::default();
 
     if let Some((_, ref mut items)) = item_mod.content {
         for inner_item in items.iter_mut() {
             match inner_item {
+                Item::Const(item_const) => {
+                    if let Some(c) = process_const_descriptor(item_const) {
+                        suite_items.constants.push(c);
+                    }
+                }
                 Item::Static(item_static) => {
                     if let Some(setting) = process_static_setting(item_static) {
-                        settings.push(setting);
+                        suite_items.settings.push(setting);
                     }
                 }
-                Item::Fn(item_fn) => {
-                    if let Some(test) = process_test_fn(item_fn) {
-                        tests.push(test);
-                    }
-                }
+                Item::Fn(item_fn) => match process_test_fn(item_fn) {
+                    Ok(Some(test)) => suite_items.tests.push(test),
+                    Ok(None) => {}
+                    Err(e) => return e.to_compile_error(),
+                },
                 _ => {}
             }
         }
 
-        let suite_desc_code = generate_suite_descriptors(
-            &suite_name,
-            &suite_doc,
-            &tests,
-            &settings,
-        );
+        let suite_desc_code =
+            generate_suite_descriptors(&suite_name, &suite_doc, &suite_items);
         items.extend(suite_desc_code);
     }
 
@@ -226,15 +324,17 @@ fn ets_suite_impl(item: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     }
 }
 
-/// Attribute macro for declaring a ETS test suite.
+/// Attribute macro for declaring an ETS test suite.
 ///
-/// Converts statics to atomic settings and registers functions as test executables.
+/// Promotes primitive `static` items to `TripleBuffer<T>` settings, captures
+/// primitive `const` items as `ConstantDescriptor` entries, and registers
+/// zero-argument functions as `ExecDescriptor` test executables.
 #[proc_macro_attribute]
 pub fn ets_suite(_attr: TokenStream, item: TokenStream) -> TokenStream {
     TokenStream::from(ets_suite_impl(item.into()))
 }
 
-/// Helper to extract C and P generic type arguments from a Type of form `PathSegment<C, P>`.
+/// Helper to extract `C` and `P` generic type arguments from `Context<C, P>`.
 #[allow(clippy::type_complexity)]
 fn extract_context_generics(ty: &syn::Type) -> Option<(syn::Type, syn::Type)> {
     let syn::Type::Path(type_path) = ty else {
@@ -294,10 +394,7 @@ fn ets_setup_impl(item: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
     }
 }
 
-/// Attribute macro for setting up ETS entrypoint.
-///
-/// Annotates the hardware setup function, generates the standard main entrypoint,
-/// and sets up the server event loop and QEMU-compatible panic handler.
+/// Attribute macro for setting up the bare-metal ETS entrypoint and fault handlers.
 #[proc_macro_attribute]
 pub fn ets_setup(_attr: TokenStream, item: TokenStream) -> TokenStream {
     TokenStream::from(ets_setup_impl(item.into()))
@@ -370,7 +467,7 @@ fn ets_panic_impl() -> proc_macro2::TokenStream {
             unsafe {
                 if !server_ptr.is_null() {
                     let server = &mut *server_ptr;
-                    let comms_ok = server.context.comms_lock.try_lock();
+                    let comms_ok = true;
                     ::control_rs_ets::util::handle_failure(
                         &mut server.context,
                         msg,
@@ -417,7 +514,7 @@ fn ets_exception_impl() -> proc_macro2::TokenStream {
             let server_ptr = ETS_SERVER.load(::core::sync::atomic::Ordering::Acquire);
             if !server_ptr.is_null() {
                 let server = unsafe { &mut *server_ptr };
-                let comms_ok = server.context.comms_lock.try_lock();
+                let comms_ok = true;
                 ::control_rs_ets::util::handle_exception(
                     &mut server.context,
                     msg,
@@ -451,7 +548,7 @@ fn ets_exception_impl() -> proc_macro2::TokenStream {
             let server_ptr = ETS_SERVER.load(::core::sync::atomic::Ordering::Acquire);
             if !server_ptr.is_null() {
                 let server = unsafe { &mut *server_ptr };
-                let comms_ok = server.context.comms_lock.try_lock();
+                let comms_ok = true;
                 ::control_rs_ets::util::handle_exception(
                     &mut server.context,
                     msg,
@@ -476,13 +573,16 @@ pub fn ets_exception(input: TokenStream) -> TokenStream {
 
 #[cfg(test)]
 mod tests {
+    use syn::{ItemConst, ItemFn, ItemStatic, parse_quote};
+
     use super::{
+        ConstSpec, ProfileArm, SettingSpec, SuiteItems, TestCaseSpec,
         ets_entrypoint_impl, ets_exception_impl, ets_panic_impl,
         ets_setup_impl, ets_suite_impl, extract_context_generics,
         extract_doc_string, generate_suite_descriptors,
-        get_atomic_wrapper_name, process_static_setting, process_test_fn,
+        process_const_descriptor, process_static_setting, process_test_fn,
+        setting_value_variant_name,
     };
-    use syn::{ItemFn, ItemStatic, parse_quote};
 
     #[test]
     fn extract_doc_string_strips_and_truncates() {
@@ -515,7 +615,7 @@ mod tests {
     #[test]
     fn qualified_self_types_are_not_settings() {
         let qualified: syn::Type = parse_quote!(<Wrapper as Trait>::u8);
-        assert_eq!(get_atomic_wrapper_name(&qualified), None);
+        assert_eq!(setting_value_variant_name(&qualified), None);
     }
 
     #[test]
@@ -530,60 +630,117 @@ mod tests {
         let f32_ty: syn::Type = parse_quote!(f32);
         let other: syn::Type = parse_quote!(String);
         let tuple: syn::Type = parse_quote!((u8, u8));
-        assert_eq!(get_atomic_wrapper_name(&u8_ty), Some("AtomicU8Setting"));
-        assert_eq!(get_atomic_wrapper_name(&u16_ty), Some("AtomicU16Setting"));
-        assert_eq!(get_atomic_wrapper_name(&u32_ty), Some("AtomicU32Setting"));
-        assert_eq!(get_atomic_wrapper_name(&u64_ty), Some("AtomicU64Setting"));
-        assert_eq!(get_atomic_wrapper_name(&i8_ty), Some("AtomicI8Setting"));
-        assert_eq!(get_atomic_wrapper_name(&i32_ty), Some("AtomicI32Setting"));
-        assert_eq!(
-            get_atomic_wrapper_name(&bool_ty),
-            Some("AtomicBoolSetting")
-        );
-        assert_eq!(get_atomic_wrapper_name(&f32_ty), Some("AtomicF32Setting"));
-        assert_eq!(get_atomic_wrapper_name(&other), None);
-        assert_eq!(get_atomic_wrapper_name(&tuple), None);
+        assert_eq!(setting_value_variant_name(&u8_ty), Some("U8"));
+        assert_eq!(setting_value_variant_name(&u16_ty), Some("U16"));
+        assert_eq!(setting_value_variant_name(&u32_ty), Some("U32"));
+        assert_eq!(setting_value_variant_name(&u64_ty), Some("U64"));
+        assert_eq!(setting_value_variant_name(&i8_ty), Some("I8"));
+        assert_eq!(setting_value_variant_name(&i32_ty), Some("I32"));
+        assert_eq!(setting_value_variant_name(&bool_ty), Some("Bool"));
+        assert_eq!(setting_value_variant_name(&f32_ty), Some("F32"));
+        assert_eq!(setting_value_variant_name(&other), None);
+        assert_eq!(setting_value_variant_name(&tuple), None);
     }
 
     #[test]
     fn process_test_fn_skips_helpers_and_keeps_docs() {
-        let helper: ItemFn = parse_quote! {
+        let mut helper: ItemFn = parse_quote! {
             fn _hidden() {}
         };
-        assert!(process_test_fn(&helper).is_none());
-        let test_fn: ItemFn = parse_quote! {
+        assert!(process_test_fn(&mut helper).unwrap().is_none());
+        let mut test_fn: ItemFn = parse_quote! {
             /// a case
             fn visible() {}
         };
-        let (name, doc) = process_test_fn(&test_fn).unwrap();
-        assert_eq!(name.to_string(), "visible");
-        assert_eq!(doc, "a case");
+        let spec = process_test_fn(&mut test_fn).unwrap().unwrap();
+        assert_eq!(spec.ident.to_string(), "visible");
+        assert_eq!(spec.doc, "a case");
+        assert_eq!(spec.profile, ProfileArm::Full);
+    }
+
+    #[test]
+    fn process_test_fn_profile_attributes() {
+        let mut unmasked_fn: ItemFn = parse_quote! {
+            /// ISR-active case
+            #[ets_profile(unmasked)]
+            fn run_with_isr() {}
+        };
+        let spec_unmasked = process_test_fn(&mut unmasked_fn).unwrap().unwrap();
+        assert_eq!(spec_unmasked.profile, ProfileArm::Unmasked);
+        assert!(
+            !unmasked_fn
+                .attrs
+                .iter()
+                .any(|a| a.path().is_ident("ets_profile"))
+        );
+
+        let mut off_fn: ItemFn = parse_quote! {
+            /// Non-profiled stream case
+            #[ets_profile(off)]
+            fn stream_loop() {}
+        };
+        let spec_off = process_test_fn(&mut off_fn).unwrap().unwrap();
+        assert_eq!(spec_off.profile, ProfileArm::Off);
+        assert!(
+            !off_fn
+                .attrs
+                .iter()
+                .any(|a| a.path().is_ident("ets_profile"))
+        );
+
+        let mut invalid_fn: ItemFn = parse_quote! {
+            #[ets_profile(bogus)]
+            fn bad_profile() {}
+        };
+        let err = process_test_fn(&mut invalid_fn).unwrap_err();
+        assert!(err.to_string().contains("unrecognized ets_profile mode"));
+    }
+
+    #[test]
+    fn process_const_descriptor_matches_supported_types() {
+        let const_rate: ItemConst = parse_quote! {
+            /// Control loop frequency in Hz
+            pub const RATE_HZ: u32 = 1000;
+        };
+        let spec = process_const_descriptor(&const_rate).unwrap();
+        assert_eq!(spec.ident.to_string(), "RATE_HZ");
+        assert_eq!(spec.doc, "Control loop frequency in Hz");
+        assert_eq!(spec.variant, "U32");
+
+        let const_skip: ItemConst = parse_quote! {
+            pub const UNSUPPORTED: f64 = 1.0;
+        };
+        assert!(process_const_descriptor(&const_skip).is_none());
     }
 
     /// Regression: helpers with arguments used to be registered as ETS tests
     /// (`fn()`), which failed QEMU compile (E0308) on PR #47.
     #[test]
     fn process_test_fn_skips_parameterized_helpers() {
-        let helper: ItemFn = parse_quote! {
+        let mut helper: ItemFn = parse_quote! {
             fn inf_norm_from_identity(m: &u8) -> f64 {
                 0.0
             }
         };
-        assert!(process_test_fn(&helper).is_none());
-        let generic: ItemFn = parse_quote! {
+        assert!(process_test_fn(&mut helper).unwrap().is_none());
+        let mut generic: ItemFn = parse_quote! {
             fn assert_inv_identity_roundtrip<const N: usize>(a: &u8) {}
         };
-        assert!(process_test_fn(&generic).is_none());
+        assert!(process_test_fn(&mut generic).unwrap().is_none());
     }
 
     #[test]
     fn process_static_setting_rewrites_supported_types() {
         let mut item: ItemStatic = parse_quote! {
             /// gain
-            static GAIN: u32 = 3;
+            pub static GAIN: u32 = 3;
         };
-        let ident = process_static_setting(&mut item).unwrap();
-        assert_eq!(ident.to_string(), "GAIN");
+        let spec = process_static_setting(&mut item).unwrap();
+        assert_eq!(spec.ident.to_string(), "GAIN");
+        assert_eq!(spec.doc, "gain");
+        let rewritten = quote::quote!(#item).to_string();
+        assert!(rewritten.contains("TripleBuffer"));
+
         let mut skip: ItemStatic = parse_quote! {
             static OTHER: f64 = 1.0;
         };
@@ -615,14 +772,26 @@ mod tests {
     #[test]
     fn generate_suite_descriptors_emits_four_items() {
         let foo = syn::Ident::new("foo", proc_macro2::Span::call_site());
+        let rate = syn::Ident::new("RATE_HZ", proc_macro2::Span::call_site());
         let gain = syn::Ident::new("GAIN", proc_macro2::Span::call_site());
-        let items = generate_suite_descriptors(
-            "suite",
-            "docs",
-            &[(foo, "a test".to_string())],
-            &[gain],
-        );
-        assert_eq!(items.len(), 4);
+        let suite_items = SuiteItems {
+            constants: vec![ConstSpec {
+                doc: "rate".to_string(),
+                ident: rate,
+                variant: "U32",
+            }],
+            settings: vec![SettingSpec {
+                doc: "gain".to_string(),
+                ident: gain,
+            }],
+            tests: vec![TestCaseSpec {
+                doc: "a test".to_string(),
+                ident: foo,
+                profile: ProfileArm::Full,
+            }],
+        };
+        let items = generate_suite_descriptors("suite", "docs", &suite_items);
+        assert_eq!(items.len(), 5);
     }
 
     #[test]
@@ -632,16 +801,21 @@ mod tests {
             mod sample {
                 /// gain
                 static GAIN: u32 = 3;
+                /// step rate
+                const STEP_HZ: u16 = 500;
+                #[ets_profile(unmasked)]
                 fn case_a() {}
                 fn inf_norm_from_identity(m: &u8) -> f64 {
                     0.0
                 }
-                const SKIP: u8 = 0;
             }
         });
         let text = expanded.to_string();
         assert!(text.contains("SUITE_DESCRIPTOR"));
+        assert!(text.contains("CONSTANTS"));
+        assert!(text.contains("STEP_HZ"));
         assert!(text.contains("case_a"));
+        assert!(text.contains("Profile :: Unmasked"));
         assert!(
             !text.contains("test_fn : inf_norm_from_identity")
                 && !text.contains("test_fn: inf_norm_from_identity"),
@@ -657,6 +831,59 @@ mod tests {
                 .to_string()
                 .contains("expected")
         );
+
+        let bad_profile = ets_suite_impl(quote::quote! {
+            mod bad_prof {
+                #[ets_profile(unknown_mode)]
+                fn case_bad() {}
+            }
+        });
+        assert!(bad_profile.to_string().contains("compile_error"));
+    }
+
+    #[test]
+    fn duplicate_const_names_in_separate_suites_compile() {
+        let suite_a = ets_suite_impl(quote::quote! {
+            mod alpha {
+                pub const N: u32 = 4;
+                fn case_alpha() {}
+            }
+        });
+        let suite_b = ets_suite_impl(quote::quote! {
+            mod beta {
+                pub const N: u32 = 8;
+                fn case_beta() {}
+            }
+        });
+        let text_a = suite_a.to_string();
+        let text_b = suite_b.to_string();
+        assert!(text_a.contains("mod alpha"));
+        assert!(text_b.contains("mod beta"));
+        assert!(text_a.contains("SettingValue :: U32 (N)"));
+        assert!(text_b.contains("SettingValue :: U32 (N)"));
+    }
+
+    #[test]
+    fn suite_inference_ignores_outer_scope_items() {
+        let expanded = ets_suite_impl(quote::quote! {
+            mod scoped_suite {
+                use crate::OUTER_CONST;
+                pub const LOCAL_CONST: u32 = 10;
+                mod nested {
+                    pub const NESTED_CONST: u32 = 99;
+                    pub static NESTED_SETTING: u32 = 77;
+                    fn nested_fn() {}
+                }
+                fn direct_case() {}
+            }
+        });
+        let text = expanded.to_string();
+        assert!(text.contains("stringify ! (LOCAL_CONST)"));
+        assert!(!text.contains("stringify ! (OUTER_CONST)"));
+        assert!(!text.contains("stringify ! (NESTED_CONST)"));
+        assert!(!text.contains("stringify ! (NESTED_SETTING)"));
+        assert!(!text.contains("stringify ! (nested_fn)"));
+        assert!(text.contains("stringify ! (direct_case)"));
     }
 
     #[test]
@@ -693,5 +920,25 @@ mod tests {
             fn setup() {}
         });
         assert!(no_ret.to_string().contains("compile_error"));
+    }
+
+    #[test]
+    fn test_zero_static_ram_descriptors() {
+        let expanded = ets_suite_impl(quote::quote! {
+            /// Read-only suite
+            mod rom_suite {
+                /// Compile-time bound
+                pub const LIMIT: u32 = 64;
+                /// Case doc
+                fn check_invariant() {}
+            }
+        });
+        let text = expanded.to_string();
+        assert!(text.contains("pub static SUITE_DESCRIPTOR"));
+        assert!(text.contains("pub static SUITE_DESCRIPTOR_PTR"));
+        assert!(text.contains(".ets_test_suites"));
+        assert!(!text.contains("static mut"));
+        assert!(!text.contains("Box::"));
+        assert!(!text.contains("Vec::"));
     }
 }
