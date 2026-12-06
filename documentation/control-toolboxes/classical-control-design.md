@@ -337,7 +337,7 @@ whose entries are all zero sets the imaginary-axis flag, and the next row is
 the coefficient list of the derivative of the auxiliary polynomial formed
 from the row above. Roots of the auxiliary polynomial are symmetric about
 the origin, so they include any imaginary-axis roots, but the flag alone
-does not say how many lie on the axis.
+does not report the count on the axis.
 
 **Cancellation.** A difference of two entries of equal $\varepsilon$ order
 whose leading coefficients cancel is not zero: its value is set by the
@@ -451,8 +451,8 @@ $\operatorname{Re} L < 0$ and $\lvert \operatorname{Im} L \rvert \le
 the bound, or it is dropped. Crossings fill fixed arrays of
 $C$ slots per kind, in sweep order, which is frequency order for an
 ascending sweep, and further crossings are
-discarded. A bracket that holds two crossings of one kind is not detected,
-so the sweep must resolve each crossover. The stability margin is the minimum
+discarded. A bracket that holds two crossings of one kind is not detected;
+the sweep must resolve each crossover. The stability margin is the minimum
 of $|1 + L|$ over the finite samples, and is absent when no sample is finite. A
 non-finite sample, such as an integrator at $\omega = 0$, is
 skipped and clears the stored previous sample, so it cannot create a

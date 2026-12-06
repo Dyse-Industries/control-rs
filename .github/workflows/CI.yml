@@ -156,6 +156,84 @@ jobs:
           retention-days: 7
 
   # ============================================================================
+  # Exclusive gate: virtual-ets (QEMU)
+  # ============================================================================
+  virtual-ets:
+    name: Virtual ETS (QEMU)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv6m-none-eabi, thumbv7em-none-eabihf, thumbv7em-none-eabi, riscv32imac-unknown-none-elf, riscv64gc-unknown-none-elf
+
+      - name: Install QEMU
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-arm qemu-system-riscv qemu-system-misc
+
+      - name: Fetch Nested QEMU Example Dependencies
+        run: cargo fetch --locked --manifest-path examples/qemu/Cargo.toml
+
+      - name: Run Virtual ETS Gate
+        run: cargo ci --verbose --diff --only virtual-ets
+
+      - name: Upload Virtual ETS Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-artifacts-virtual-ets
+          path: target/ci-artifacts/
+          retention-days: 30
+
+  # ============================================================================
+  # Exclusive gate: teensy41-ets (Teensy 4.1 hardware artifact verification)
+  # ============================================================================
+  teensy41-ets:
+    name: Teensy 4.1 ETS
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+
+      - name: Fetch Nested Teensy 4 Example Dependencies
+        run: cargo fetch --locked --manifest-path examples/teensy4/Cargo.toml
+
+      - name: Restore Teensy 4.1 Baseline Artifact
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            base=$(git merge-base "origin/$BASE_REF" HEAD)
+          else
+            base="$BEFORE"
+          fi
+          if [ -n "$base" ] && git cat-file -e "$base:examples/teensy4/results/teensy41-ets.json" 2>/dev/null; then
+            mkdir -p examples/teensy4/results
+            git show "$base:examples/teensy4/results/teensy41-ets.json" \
+              > examples/teensy4/results/teensy41-ets.json.old
+          fi
+
+      - name: Run Teensy 4.1 ETS Gate
+        run: cargo ci --verbose --diff --only teensy41-ets
+
+      - name: Upload Teensy 4.1 ETS Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-artifacts-teensy41-ets
+          path: target/ci-artifacts/
+          retention-days: 30
+
+  # ============================================================================
   # Groups: audit & valgrind (deny, semver, geiger, valgrind)
   # ============================================================================
   audit:
@@ -340,12 +418,12 @@ jobs:
 
   # ============================================================================
   # Post stage: trace (requirement traceability check)
-  # Needs lint (reqs.jsonl), build_test (test.log), and kani (kani.log).
+  # Needs lint (reqs.jsonl), build_test (test.log), virtual-ets, teensy41-ets, audit, and kani.
   # ============================================================================
   trace:
     name: Requirement Traceability
     runs-on: ubuntu-latest
-    needs: [ lint, build_test, kani, audit ]
+    needs: [ lint, build_test, virtual-ets, teensy41-ets, kani, audit ]
     if: always()
     steps:
       - uses: actions/checkout@v4
@@ -362,6 +440,20 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ci-artifacts-build_test
+          path: target/ci-artifacts/
+
+      - name: Download virtual-ets artifacts
+        if: needs.virtual-ets.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-artifacts-virtual-ets
+          path: target/ci-artifacts/
+
+      - name: Download teensy41-ets artifacts
+        if: needs.teensy41-ets.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-artifacts-teensy41-ets
           path: target/ci-artifacts/
 
       - name: Download audit artifacts
@@ -512,7 +604,7 @@ jobs:
   report:
     name: Aggregate Report
     runs-on: ubuntu-latest
-    needs: [ report_comment, lint, build_test, audit, verify, coverage, regression, mutants, kani, miri, trace ]
+    needs: [ report_comment, lint, build_test, virtual-ets, teensy41-ets, audit, verify, coverage, regression, mutants, kani, miri, trace ]
     if: always()
     permissions:
       pull-requests: write

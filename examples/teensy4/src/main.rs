@@ -7,13 +7,10 @@ use bsp::board;
 use bsp::hal::usbd::{BusAdapter, EndpointMemory, EndpointState, Speed};
 use teensy4_bsp as bsp;
 
-use control_rs_ets::comms::{
-    frame_telemetry, Command, FrameReader, HostComms, Telemetry,
-};
-use control_rs_ets::server::Context;
 use control_rs_ets::CortexMProfiler;
+use control_rs_ets::comms::HostComms;
+use control_rs_ets::server::{BoardInfo, Context};
 use control_rs_macros::{ets_setup, ets_suite};
-#[allow(unused_imports)]
 use core::sync::atomic::{AtomicU32, Ordering};
 use cortex_m::peripheral::syst::SystClkSource;
 
@@ -36,28 +33,21 @@ fn SysTick() {
 
 // --- Communication Implementation ---
 //
-// The ETS testing framework uses the `HostComms` trait to define target-to-host
-// communication. On the Teensy 4.0, this is implemented using a USB CDC virtual serial
-// port. Telemetry is serialized using Postcard and framed with `frame_telemetry`,
-// then transmitted over USB. Incoming bytes are passed to `FrameReader` to reassemble
-// host commands.
+// `TeensyComms` implements raw byte-stream `HostComms` over the Teensy 4.1
+// USB CDC virtual serial port. `Context::new` wraps `TeensyComms` in
+// `FramedComms<TeensyComms>` to handle packet framing and CRC-16 verification.
 
 struct TeensyComms {
     /// USB CDC class representing the virtual serial port.
     usb_class: SerialPort<'static, BusAdapter>,
     /// USB device manager driving the overall USB descriptor and state.
     usb_device: UsbDevice<'static, BusAdapter>,
-    /// State machine to decode incoming byte stream into Commands.
-    reader: FrameReader,
     /// Flag indicating whether the host has configured the USB connection.
     configured: bool,
 }
 
-impl HostComms for TeensyComms {
-    type Error = ();
-
-    fn poll_command(&mut self) -> Result<Option<Command>, ()> {
-        // 1. Poll the USB device stack to process CDC events
+impl TeensyComms {
+    fn poll_usb(&mut self) {
         if self.usb_device.poll(&mut [&mut self.usb_class]) {
             if self.usb_device.state() == UsbDeviceState::Configured {
                 if !self.configured {
@@ -68,128 +58,131 @@ impl HostComms for TeensyComms {
                 self.configured = false;
             }
         }
-
-        // 2. Read bytes from the CDC virtual serial port
-        if self.configured {
-            let mut buf = [0u8; 64];
-            match self.usb_class.read(&mut buf) {
-                Ok(count) if count > 0 => {
-                    for &byte in &buf[..count] {
-                        if let Some(payload) = self.reader.handle_byte(byte) {
-                            if let Ok(cmd) = postcard::from_bytes(payload) {
-                                return Ok(Some(cmd));
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        Ok(None)
     }
+}
 
-    fn send_telemetry(&mut self, telemetry: &Telemetry<'_>) -> Result<(), ()> {
-        let mut buf = [0u8; 512];
-        if let Ok(len) = frame_telemetry(telemetry, &mut buf) {
-            if self.configured {
-                let mut data = &buf[..len];
-                while !data.is_empty() {
-                    // Drive the USB CDC state machine
-                    self.usb_device.poll(&mut [&mut self.usb_class]);
-                    match self.usb_class.write(data) {
-                        Ok(written) => {
-                            data = &data[written..];
-                        }
-                        Err(usb_device::UsbError::WouldBlock) => {
-                            core::hint::spin_loop();
-                        }
-                        Err(_) => return Err(()),
-                    }
-                }
-                Ok(())
-            } else {
-                Ok(()) // Gracefully do nothing if host hasn't connected
-            }
-        } else {
-            Err(())
-        }
-    }
+impl HostComms for TeensyComms {
+    type Error = ();
 
     fn flush(&mut self) -> Result<(), ()> {
         if self.configured {
             for _ in 0..10_000 {
-                self.usb_device.poll(&mut [&mut self.usb_class]);
+                self.poll_usb();
                 core::hint::spin_loop();
+            }
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, ()> {
+        self.poll_usb();
+        if self.configured {
+            match self.usb_class.read(buf) {
+                Ok(count) => Ok(count),
+                Err(usb_device::UsbError::WouldBlock) => Ok(0),
+                Err(_) => Err(()),
+            }
+        } else {
+            Ok(0)
+        }
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), ()> {
+        self.poll_usb();
+        if !self.configured {
+            return Ok(());
+        }
+        let mut data = bytes;
+        while !data.is_empty() {
+            self.poll_usb();
+            match self.usb_class.write(data) {
+                Ok(written) => {
+                    data = data.get(written..).unwrap_or(&[]);
+                }
+                Err(usb_device::UsbError::WouldBlock) => {
+                    core::hint::spin_loop();
+                }
+                Err(_) => return Err(()),
             }
         }
         Ok(())
     }
 }
 
-// --- Test Suite Definition ---
+// --- Test Suite Definitions ---
 
 #[ets_suite]
 /// PID controller hardware-in-the-loop test suite.
 pub mod teensy_pid_suite {
-    use control_rs_ets::settings::{Setting, SettingValue};
+    /// Closed-loop update rate in hertz.
+    pub const CONTROL_FREQ_HZ: u32 = 1_000;
 
-    /// Proportional gain setting. Scales the magnitude of controller response to system error.
+    /// Proportional gain setting (milli-units). Scales controller response to system error.
     pub static PROPORTIONAL_GAIN: u32 = 1500;
-    /// Integral gain setting. Minimizes steady-state tracking error over time.
+    /// Integral gain setting (milli-units). Minimizes steady-state tracking error over time.
     pub static INTEGRAL_GAIN: u32 = 400;
-    /// Derivative gain setting. Dampens transient response and overshoot.
+    /// Derivative gain setting (milli-units). Dampens transient response and overshoot.
     pub static DERIVATIVE_GAIN: u32 = 80;
 
     /// Verifies that Proportional > Integral > Derivative gains constraint holds.
     fn test_gain_inequality() {
-        let kp = match PROPORTIONAL_GAIN.get() {
-            SettingValue::U32(v) => v,
-            _ => 0,
-        };
-        let ki = match INTEGRAL_GAIN.get() {
-            SettingValue::U32(v) => v,
-            _ => 0,
-        };
-        let kd = match DERIVATIVE_GAIN.get() {
-            SettingValue::U32(v) => v,
-            _ => 0,
-        };
+        let kp = PROPORTIONAL_GAIN.get();
+        let ki = INTEGRAL_GAIN.get();
+        let kd = DERIVATIVE_GAIN.get();
 
         assert!(kp > ki);
         assert!(ki > kd);
     }
 
+    /// Verifies that the proportional gain lies within the nominal tuning envelope.
     fn test_kp_bounds() {
-        let kp = match PROPORTIONAL_GAIN.get() {
-            SettingValue::U32(v) => v,
-            _ => 0,
-        };
+        let kp = PROPORTIONAL_GAIN.get();
         assert!((500..=5000).contains(&kp));
     }
 
-    fn test_intentional_failure() {
-        panic!("Intentionally failed to demonstrate TUI state retention");
+    /// Executes a discrete closed-loop PID step from the core control-rs library.
+    fn test_core_pid_closed_loop_step() {
+        use control_rs::classical_control::{AntiWindup, Pid, PidParams};
+
+        let kp = f64::from(PROPORTIONAL_GAIN.get()) / 1000.0;
+        let ki = f64::from(INTEGRAL_GAIN.get()) / 1000.0;
+        let kd = f64::from(DERIVATIVE_GAIN.get()) / 1000.0;
+
+        let mut pid = Pid::new(PidParams {
+            kp,
+            ki,
+            kd,
+            tf: 0.01,
+            h: 0.001,
+            u_min: -10.0,
+            u_max: 10.0,
+            anti_windup: AntiWindup::Clamping,
+        })
+        .expect("valid PID parameters");
+
+        let u0 = pid.step(1.0, 0.0);
+        assert!(u0 > 0.0);
+        let u1 = pid.step(1.0, 0.5);
+        assert!(u1 < u0);
     }
 }
 
-// --- Profiler Implementation for ARM Cortex-M ---
-//
-// The ETS crate's built-in `CortexMProfiler` implements the target-agnostic
-// `CPUProfiler` trait. It reads clock cycles from the ARM DWT cycle counter and tracks
-// real-time duration using the ARM SysTick timer. It also paints/profiles stack space.
+// --- Profiler Implementation for ARM Cortex-M7 (i.MX RT1062) ---
 
 fn enable_dwt_cycle_counter() {
     unsafe {
         let core_debug_demcr = 0xE000_EDFC as *mut u32;
+        let dwt_lar = 0xE000_1FB0 as *mut u32;
         let dwt_ctrl = 0xE000_1000 as *mut u32;
         let dwt_cyccnt = 0xE000_1004 as *mut u32;
 
-        // Enable DWT tracing
+        // 1. Enable DWT and ITM trace blocks via DEMCR.TRCENA
         core_debug_demcr
             .write_volatile(core_debug_demcr.read_volatile() | 0x0100_0000);
-        // Reset cycle counter
+        // 2. Unlock CoreSight DWT Lock Access Register on Cortex-M7 (i.MX RT1062)
+        dwt_lar.write_volatile(0xC5AC_CE55);
+        // 3. Reset and enable cycle counter
         dwt_cyccnt.write_volatile(0);
-        // Enable cycle counter in control register
         dwt_ctrl.write_volatile(dwt_ctrl.read_volatile() | 1);
     }
 }
@@ -202,13 +195,12 @@ fn setup() -> Context<TeensyComms, CortexMProfiler> {
     let p = cortex_m::Peripherals::take().unwrap();
     let d = board::instances();
 
-    // Enable DWT cycle counter
     enable_dwt_cycle_counter();
 
-    // 1. Initialize Board Resources
+    // 1. Initialize Teensy 4.1 Board Resources
     let board::Resources {
         usb, pins, gpio2, ..
-    } = board::t40(d);
+    } = board::t41(d);
 
     // 2. Set up the status LED (pin 13) to indicate ETS status
     let mut gpio2 = gpio2;
@@ -227,20 +219,19 @@ fn setup() -> Context<TeensyComms, CortexMProfiler> {
     const SPEED: Speed = Speed::LowFull;
     let bus_adapter = BusAdapter::with_speed(usb, ep_memory, ep_state, SPEED);
 
-    // Disable interrupts during manual polling
     bus_adapter.set_interrupts(false);
 
     let usb_bus = usb_bus_opt.insert(UsbBusAllocator::new(bus_adapter));
     let usb_class = SerialPort::new(usb_bus);
 
-    const VID_PID: UsbVidPid = UsbVidPid(0x16c0, 0x0413);
-    const PRODUCT: &str = "teensy4";
+    const VID_PID: UsbVidPid = UsbVidPid(0x16c0, 0x0483);
+    const PRODUCT: &str = "teensy41-ets";
     let usb_device = UsbDeviceBuilder::new(usb_bus, VID_PID)
         .product(PRODUCT)
         .device_class(usbd_serial::USB_CLASS_CDC)
         .build();
 
-    // 4. Configure SysTick for 1 millisecond ticks
+    // 4. Configure SysTick for 1-millisecond ticks
     let mut syst = p.SYST;
     syst.set_clock_source(SystClkSource::Core);
     let reload = board::ARM_FREQUENCY / 1000;
@@ -252,9 +243,13 @@ fn setup() -> Context<TeensyComms, CortexMProfiler> {
     let comms = TeensyComms {
         usb_class,
         usb_device,
-        reader: FrameReader::new(),
         configured: false,
     };
     let cpu_utils = CortexMProfiler::new(board::ARM_FREQUENCY, &MILLISECONDS);
-    Context::new(comms, cpu_utils)
+    let board_info = BoardInfo {
+        board_id: 0x0401,
+        core_clock_hz: board::ARM_FREQUENCY,
+        fpu_flags: 0b11,
+    };
+    Context::new(comms, cpu_utils, board_info)
 }

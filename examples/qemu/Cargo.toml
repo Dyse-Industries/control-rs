@@ -1,0 +1,34 @@
+[package]
+name = "qemu-ets"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+control-rs = { path = "../.." }
+control-rs-ets = { path = "../../control-rs-ets", default-features = false, features = ["stack-paint"] }
+control-rs-macros = { path = "../../control-rs-macros" }
+
+[features]
+default = ["diagnostics", "user-suites"]
+diagnostics = ["control-rs-ets/diagnostics"]
+user-suites = []
+
+[target.'cfg(target_arch = "arm")'.dependencies]
+cortex-m = "0.7"
+cortex-m-rt = "0.7"
+
+[target.'cfg(any(target_arch = "riscv32", target_arch = "riscv64"))'.dependencies]
+riscv = "0.10"
+riscv-rt = "0.12"
+
+[profile.dev]
+opt-level = 1
+panic = "abort"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[workspace]

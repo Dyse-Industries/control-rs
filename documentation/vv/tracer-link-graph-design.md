@@ -57,7 +57,7 @@ work is done once per process.
 
 - **NFR-1 - Linear cost**: Resolution, cycle detection and status derivation
   take time and space linear in the number of rows plus link targets. The cost
-  of a document that many links name does not grow with the number of those
+  of a document that multiple links name does not grow with the number of those
   links.
 - **NFR-2 - Bounded stack**: The depth of a link chain does not bound the call
   stack. A chain of 100 000 documents is processed on the default test stack.
@@ -208,8 +208,8 @@ after every component it points to [4], [5].
 A link edge whose two ends lie in one component is a cycle edge. The condition
 that owns it is recorded in `cyclic` and reported as
 `condition <id> lies on a link cycle`, and the edge is removed. The structural
-edges alone form no cycle, because they run document, requirement, condition,
-so removing every cycle edge leaves an acyclic graph. A self-link is a
+edges alone form no cycle, because they run document, requirement, condition;
+removing every cycle edge leaves an acyclic graph. A self-link is a
 one-vertex component with a self-edge and is a cycle. A link to the parent
 requirement closes the loop requirement, condition, requirement, and a link to
 the condition's own document closes document, requirement, condition, document;
@@ -264,7 +264,7 @@ Status is the maximum of `Status`, in the existing order `Pass`, `Uncovered`,
   iff that target's status is `Pass`.
 - A requirement takes the worst status of its conditions, and a document the
   worst status of its requirements. A requirement with no conditions and a
-  document with no requirements are `Uncovered`. A document that many links name
+  document with no requirements are `Uncovered`. A document that multiple links name
   is computed once.
 
 `trace-check` passes the existing result-log evaluation as `leaf` and takes

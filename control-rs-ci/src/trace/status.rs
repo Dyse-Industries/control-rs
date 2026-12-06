@@ -1563,7 +1563,7 @@ mod tests {
 
     use crate::trace::reqs::{DecisionConfig, MethodConfig};
 
-    /// A condition status and how many conditions have it.
+    /// A condition status and the count of conditions that have it.
     type Count = (Status, usize);
 
     fn test_dir(name: &str) -> PathBuf {
