@@ -409,11 +409,11 @@ The gate execution lifecycle follows a zero-overhead process runner pattern:
    absent from the host, gates operating under `warn` policy log a diagnostic
    and record `Verdict::Warn` without failing the pipeline. Under `fail` the
    same absence records `Verdict::Fail`: a host without a tool skips its gate
-   explicitly (`--skip`), never silently.
+   explicitly (`--skip`).
 7. **Timeout and Tree Termination**: A gate that exceeds `timeout_secs` is
    terminated with its whole process tree (FR-16). The runner stops the gate
    process, then each descendant found through `pgrep -P`, top-down, so no
-   stopped process can fork and finally sends `SIGKILL` to every stopped
+   stopped process can fork and then sends `SIGKILL` to every stopped
    process. Gates stay in the runner's process group, so a terminal interrupt
    still reaches them. The outcome is `Fail` (`Warn` under a `warn` policy)
    with the elapsed bound in the summary.
@@ -774,6 +774,7 @@ prints the effective invocation, configured and appended arguments together,
 through `Gate::command_display`.
 
 #### 4.9 Target Build, Virtual & Hardware ETS Gates (`virtual-ets`,
+
 `teensy41-ets`)
 
 Embedded target evidence is produced under the `target` group (FR-17, FR-18,
@@ -899,7 +900,7 @@ full history so the merge-base resolves.
 |:-------|:--------------------------------------|:-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `test` | Gate Execution & Lifecycle Tests      | Dispatches command and arguments, tracks duration, captures stdout/stderr to `<gate>.log`, and records `<gate>.result.json`.                                                                                                                                                                                                                                                                         |
 | `test` | Gate Configuration & Validation Tests | Verifies that all enabled gates require explicit configuration in `gate.toml` with zero hardcoded fallbacks.                                                                                                                                                                                                                                                                                         |
-| `test` | Compound Command Parsing Tests        | Verifies compound command strings (for example `command = "cargo clean"`) execute correctly without redundant arguments.                                                                                                                                                                                                                                                                             |
+| `test` | Compound Command Parsing Tests        | Verifies compound command strings (for example `command = "cargo clean"`) execute without redundant arguments.                                                                                                                                                                                                                                                                                       |
 | `test` | Exclusive Stage Tests                 | Verifies `pre` gates finish before any group starts, `post` gates start after every group ends, a failed `pre` gate leaves every other selected gate unexecuted and reported missing, a stale result never stands in for an unexecuted gate, and a `pre` gate runs only when selected (FR-9).                                                                                                        |
 | `test` | Bounded Concurrency Tests             | Probe gates stamp their start and end: peak overlap equals `max_jobs` for $\{1, 2, 3\}$ over three groups, one worker starts them in declaration order (declared out of alphabetical order), and `max_jobs = 0` is rejected (FR-13).                                                                                                                                                                 |
 | `test` | Configuration Validation Tests        | Verifies a missing file, unknown keys, retired keys, unscheduled or doubly scheduled gates and reserved group names are configuration errors (FR-3).                                                                                                                                                                                                                                                 |
@@ -937,7 +938,7 @@ full history so the merge-base resolves.
   hardware runners.
 - Physical-target execution (Teensy 4.1 over serial) and bare-metal compilation
   (`target-build`) are deferred to roadmap PR10. The Teensy 4.1 firmware
-  currently overflows `teensy4-bsp`'s default 192 KiB ITCM limit when linking
+  overflows `teensy4-bsp`'s default 192 KiB ITCM limit when linking
   the full workspace model suite. Target verification in CI is provided via the
   `virtual-ets` gate under QEMU emulation (FR-18).
 - QEMU timing is indicative (C-6); `ets-results.json` cycle counts are not

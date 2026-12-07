@@ -732,7 +732,7 @@ Bus ceilings; host stacks lower them. Measured rates replace them later. The
 ### 8. Risks & Open Questions
 
 * **RTT Buffer Overflow**: High-frequency logging over SEGGER RTT can overflow
-  target buffers if the host probe does not service the channel quickly enough.
+  target buffers if the host probe does not service the channel fast enough.
 * **Watchdog Integration**: Hardware watchdog driver support and hung-case
   recovery are deferred to the ETS-2 executive and `Session` work.
 * **Artifact Digest Determinism**: `teensy41-ets` hashes sorted POSIX relative

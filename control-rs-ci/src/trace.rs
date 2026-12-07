@@ -61,7 +61,7 @@ type Slot = Option<PathBuf>;
 pub struct CodeSpan<'a> {
     /// Byte offset of the opening backticks.
     pub start: usize,
-    /// Byte offset just past the closing backticks.
+    /// Byte offset one past the closing backticks.
     pub end: usize,
     /// Text between the delimiters.
     pub content: &'a str,

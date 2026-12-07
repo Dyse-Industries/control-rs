@@ -33,7 +33,7 @@ that introduces a condition ID, names its parent requirements, states how it is
 verified and, for an automated method, names the fully qualified **targets**
 (tests or proof harnesses) that discharge it. A condition of the `gate` method
 names a quality gate slug (such as `clippy`, `deny`, or `fmt`) and verifies
-that the gate completed successfully via its serialized outcome record. A
+that the gate passed via its serialized outcome record. A
 condition of the `link` method names design documents, requirements or
 conditions instead and takes their status. A condition of the `doc-status`
 method names a decision record or another traced design document (excluding
@@ -565,7 +565,7 @@ rules. A target matches a logged identifier exactly:
   close tags (`</testcase>`), comments (`<!-- ... -->`), and judgment elements
   (`<failure`, `<error`, `<skipped`) are handled by reader event tokens outside
   `<![CDATA[...]]>` blocks, preventing literal tags in embedded log streams
-  (`<system-out>`, `<system-err>`) from closing the case early or falsifying
+  (`<system-out>`, `<system-err>`) from closing the case ahead of time or falsifying
   case
   outcome.
 - **`gate` (`<gate>.result.json`)**: A gate slug maps to a passing target iff
@@ -592,7 +592,7 @@ that log ran the target's test binary. Doctest targets are exempt.
 
 **Staleness warning.** `trace-check` emits the non-fatal warning **W-3 (Stale
 result log)** when the result log of an automated method is older than the
-most recently modified document that `reqs.jsonl` names. A document edited
+latest modified document that `reqs.jsonl` names. A document edited
 after the run may name targets the log never ran. The warning points at that
 document and names the log.
 
@@ -650,7 +650,7 @@ graph of `tracer-link-graph-design.md` as Mermaid (`.mmd`) or Graphviz DOT
 (`.dot`); any other extension is a usage error. The gate passes
 `--graph target/ci-artifacts/links.mmd`.
 
-`trace-reqs` runs early in the concurrent `lint` group to extract requirement
+`trace-reqs` runs at the start of the concurrent `lint` group to extract requirement
 definitions and targets. `trace-check` runs in the `post` exclusive stage after
 test execution and `kani` formal verification complete, ensuring all result logs
 are present in `target/ci-artifacts/` before condition status derivation.

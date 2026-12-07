@@ -255,7 +255,7 @@ subprogram acceleration need a dedicated storage/tensor design.
 `Float` here is [
 `num-traits-design.md`](../math/num-traits-design.md)'s
 hardware-aligned hierarchy (`Signed + One + Radical + Exponential + Trig +
-Div`), used deliberately rather than the retired `Real`; this document
+Div`), used by design rather than the retired `Real`; this document
 already follows that naming crate-wide (§4.4, §4.9).
 
 This is a distinct operation from `contract_into` (which contracts against

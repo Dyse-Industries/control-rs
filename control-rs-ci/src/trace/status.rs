@@ -726,7 +726,7 @@ fn handle_junit_end(
 /// Scans `<testcase>` elements for `name` and `classname` attributes, judging each
 /// case by the presence of `<failure>` or `<error>` child elements. Skipped test cases
 /// are ignored (remaining `Unrun`). Conflicting outcomes for the same target are marked
-/// ambiguous. XML comments, CDATA sections, and processing instructions are safely
+/// ambiguous. XML comments, CDATA sections, and processing instructions are
 /// skipped by the underlying XML reader.
 ///
 /// # Arguments
@@ -1365,7 +1365,7 @@ fn requirement_statuses(
 }
 
 /// Warns (W-3) for each result log of an automated method that is older than
-/// the most recently modified document `reqs` names: a document edited after
+/// the latest modified document `reqs` names: a document edited after
 /// the run may name targets the log never ran.
 fn check_staleness(
     reqs: &[Row],

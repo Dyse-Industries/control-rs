@@ -1336,7 +1336,7 @@ impl<'a, T, R: Dim, C: Dim> StorageView<'a, T, R, C> {
     /// Constructs a view from a raw pointer and explicit row/column strides.
     ///
     /// # Safety
-    /// `ptr` with `r_stride` and `c_stride` must safely address `R x C` elements for lifetime `'a`.
+    /// `ptr` with `r_stride` and `c_stride` must address `R x C` elements for lifetime `'a`.
     #[must_use]
     pub const unsafe fn new_with_strides_unchecked(
         ptr: *const T,
@@ -1400,7 +1400,7 @@ impl<'a, T, R: Dim, C: Dim> StorageViewMut<'a, T, R, C> {
     /// Constructs a mutable view from a raw pointer and explicit row/column strides.
     ///
     /// # Safety
-    /// `ptr` with `r_stride` and `c_stride` must safely address `R x C` elements for lifetime `'a`.
+    /// `ptr` with `r_stride` and `c_stride` must address `R x C` elements for lifetime `'a`.
     #[must_use]
     pub const unsafe fn new_with_strides_unchecked(
         ptr: *mut T,

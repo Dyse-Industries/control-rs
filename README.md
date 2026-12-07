@@ -4,7 +4,7 @@
 synthesis and real-time execution.
 
 Alongside the control theory, it provides the on-target test server and
-verification harness to prove your controllers work on real silicon, not just in
+verification harness to prove your controllers work on real silicon as well as in
 simulation.
 
 ---

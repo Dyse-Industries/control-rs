@@ -233,7 +233,7 @@ pub trait CPUProfiler {
     ///
     /// # Safety
     /// * `[get_stack_end(), sp)` must be a valid readable stack region
-    ///   previously painted with `paint_stack(sp)`.
+    ///   painted with `paint_stack(sp)` before this call.
     #[inline(always)]
     unsafe fn read_stack_peak(&self, sp: usize) -> u32 {
         let stack_end_ptr = self.get_stack_end();
