@@ -76,7 +76,7 @@ run, measured and reported is specified in the lead ETS design
 - **NFR-2 - Retention under dead-code elimination**: Compiled test suites must
   remain in the linked firmware image when dead-code elimination is enabled,
   even when no symbol in the firmware entry point references them directly.
-  Standard embedded link passes strip unreferenced symbols, which would silently
+  Standard embedded link passes strip unreferenced symbols, which would
   discard self-registered suites from the binary.
 
 #### 2.3 Constraints
@@ -366,7 +366,7 @@ Serves: FR-5, NFR-2
 Embedded compilers invoke the linker with optimization flags like
 `--gc-sections` to perform dead code elimination. Since the target firmware does
 not reference `SuiteDescriptor` statics directly (accessing them only via
-pointer arithmetic over the bounding symbols), the linker would normally discard
+pointer arithmetic over the bounding symbols), the linker would discard
 them.
 
 To prevent this, the crate implements a multi-tiered retention strategy:

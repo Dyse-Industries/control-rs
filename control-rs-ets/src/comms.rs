@@ -217,11 +217,11 @@ pub struct PanicReport<'a> {
 pub enum TestState {
     /// Test execution failed (panic or hardware exception).
     Failed,
-    /// Test completed normally.
+    /// Test completed without error.
     Passed,
     /// Test is registered but has not yet executed.
     Pending,
-    /// Test is currently executing.
+    /// Test is executing.
     Running,
 }
 
@@ -1255,7 +1255,7 @@ mod tests {
         }
 
         // Verify <= 1 frame lost per corruption event: a corrupted header or payload followed
-        // immediately by a valid frame still yields the valid second frame via sync+1 rescan.
+        // by a valid frame still yields the valid second frame via sync+1 rescan.
         let mut valid2 = [0u8; 64];
         let n2 = frame_telemetry(&Telemetry::DiscoveryComplete, &mut valid2)
             .expect("frame 2");

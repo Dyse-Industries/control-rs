@@ -6,7 +6,7 @@
 //! which `|y - y_final| <= theta |y_final - y_init|` holds for every
 //! later sample; overshoot is `max(0, 100 max (y_norm,k - 1))`; peak
 //! is `max |y_k - y_init|` at the peak time. The routine takes response
-//! data only, so it applies equally to simulated and on-target logs.
+//! data only, so it applies to both simulated and on-target logs.
 
 use super::ClassicalError;
 use crate::math::num_traits::Float;

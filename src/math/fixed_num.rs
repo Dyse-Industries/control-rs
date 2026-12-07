@@ -13,7 +13,7 @@
 //! mathematical identity constants ($1.0$, $2.0$) are strictly representable.
 //!
 //! Standard DSP interchange formats (for example, `Q15`, `Q31`) span $[-1.0, 1.0)$ and cannot represent
-//! $1.0$. Consequently, `Q15` implements `Zero` and `Conjugate`, but withholds `One`, `Scalar`,
+//! $1.0$. As a result, `Q15` implements `Zero` and `Conjugate`, but withholds `One`, `Scalar`,
 //! and `SaturatingInteger` as trait bounds:
 //!
 //! ```compile_fail

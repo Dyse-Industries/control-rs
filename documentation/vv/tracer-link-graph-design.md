@@ -346,7 +346,7 @@ checked before the run. A link condition is excluded from the `Review` and
 `Deferred` lists of the report, and the per-status counts include it.
 
 The graph is built once in `trace-check`. The CI gate passes `--graph` and
-previously built the graph twice in that process; the local `cargo
+used to build the graph twice in that process; the local `cargo
 trace-check` alias omits `--graph` and built it once. The entry points that
 tests call keep their signatures: `status::derive_with_base` calls
 `link_graph` and passes its result to a new `status::derive_with_graph`, which
@@ -481,7 +481,7 @@ interned as `usize` indices; adjacency is compressed sparse row, one offset per
 vertex and one target per edge, and the component stack and `order` are
 arrays of at most $V + E$ entries, and the tracer's existing 1 s budget is
 unchanged. The explicit search stack holds one frame per vertex on the current
-path, on the heap. Status values are the existing `Status` enum; there is no
+path, on the heap. Status values use the existing `Status` enum, with no
 numeric policy.
 
 `trace-check` resolves and cuts the graph once and passes it to `derive` and

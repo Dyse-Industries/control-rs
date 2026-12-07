@@ -322,7 +322,7 @@ This mirrors the algebra used by reference implementations exactly - `python-con
 `num = polymul(num1, den2)` and
 `den = polyadd(polymul(den2, den1), -sign * polymul(num2, num1))`
 (python-control, `control/xferfcn.py`), validating the formula above against
-the reference source, not just the textbook identity.
+the reference source, beyond the textbook identity.
 
 ##### Non-Minimal Results
 
@@ -334,7 +334,7 @@ cancellation is attempted during interconnection arithmetic: exact
 cancellation requires root-finding (or polynomial GCD computation), both of
 which are numerically ill-conditioned for floating-point coefficients
 (Henrici, 1974; Higham, 2002) and must be invoked explicitly through
-`minreal()` rather than run silently in arithmetic paths.
+`minreal()` rather than run implicitly in arithmetic paths.
 
 #### 4.9 Discretization (Continuous-to-Discrete)
 
@@ -653,7 +653,7 @@ Validation compares against NumPy / SciPy reference models.
 | **Phase 1: Storage Wrapper & Constructors** | Base `TransferFunction` struct, storage traits, slice accessors and error type.                                                                                                                                   | 1.0 Day          |
 | **Phase 2: Frequency Evaluation**           | Direct Horner evaluation over storage for $H(j\omega)$ and Bode calculations.                                                                                                                                     | 1.0 Day          |
 | **Phase 3: Algebra & DSP Convolution**      | Implement series, parallel and feedback connections using direct DSP convolution.                                                                                                                                 | 1.5 Days         |
-| **Phase 4: Discretization**                 | Bilinear (Tustin, with pre-warping) transform and transfer-function-direct ZOH, including partial-fraction decomposition (§8's closely spaced/repeated-pole conditioning risk must be bounded, not assumed away). | 2.5 Days         |
+| **Phase 4: Discretization**                 | Bilinear (Tustin, with pre-warping) transform and transfer-function-direct ZOH, including partial-fraction decomposition (§8's near-coincident/repeated-pole conditioning risk must be bounded, not assumed away). | 2.5 Days         |
 | **Phase 5: State-Space Conversion**         | Controllable and Observable Canonical Form conversions.                                                                                                                                                           | 1.5 Days         |
 | **Phase 6: Verification Suite**             | Unit tests, `proptest` suites and cross-validation against two external reference implementations (MATLAB, `python-control`) (§6).                                | 2.0 Days         |
 

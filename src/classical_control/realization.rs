@@ -891,7 +891,7 @@ fn pair_one<T: Float + Copy, const D: usize>(
     // complex zero so a later real pole can claim that real zero. Applies
     // for both complex and real `p1`: a real `p1` with other real poles
     // remaining would otherwise take the last real zero and leave `z2`
-    // empty, silently dropping the complex zero pair.
+    // empty, dropping the complex zero pair.
     let real_zeros = zeros.iter().filter(|z| zero_is_real(**z)).count();
     let z1 = if real_zeros == 1 {
         take_zero(zeros, |z| matches!(z, Zero::At(c) if !is_real(c)), p1)

@@ -426,7 +426,7 @@ before participating in generic linear algebra kernels.
   $\text{SHIFT} \le \text{BITS} - 2$ unsigned), providing `TWO`,
   `MIN_POSITIVE`, `MIN`, `MAX`. The impl predicate is that TWO marker, not
   `where Self: One` (ONE is a looser bound, so routing through it admits one
-  scale too many at every width).
+  extra scale at every width).
 - **Excluded Traits**: `Float`, `Radical`, `Exponential`, and `Trig` are
   explicitly
   withheld per FR-6.
@@ -679,7 +679,7 @@ sequence an integer core would otherwise run (ARM, 1996).
 4. **128-Bit Fixed-Point Scaling**: 128-bit fixed-point scalars are excluded
    because
    primitive widening requires 256-bit arithmetic; no control MCU use case
-   currently requires this width.
+   requires this width.
 5. **Negative Scale Bounds**: Negative `SHIFT` values (coarser than unity) are
    deferred pending specific hardware encoder sensor requirements.
 6. **Marker Enumeration Cost**: The §4.4 realization emits 464 marker impls.

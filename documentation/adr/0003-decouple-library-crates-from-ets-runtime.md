@@ -10,7 +10,7 @@
 
 `control-rs` mathematical models and control toolboxes are developed
 `#![no_std]`
-with minimal dependencies. Previously, the root `control-rs` crate carried an
+with minimal dependencies. Before this change, the root `control-rs` crate carried an
 optional `ets` feature that pulled in `control-rs-macros` and `control-rs-ets`,
 decorating internal unit test modules across `src/` with
 `#[cfg_attr(not(test), control_rs_macros::ets_suite)]`. Downstream hardware
