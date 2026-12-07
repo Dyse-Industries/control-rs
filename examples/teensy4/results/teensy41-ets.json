@@ -6,7 +6,7 @@
   "panic_captured": true,
   "board_id": 1025,
   "core_clock_hz": 600000000,
-  "discovery_elapsed_ns": 3720750,
+  "discovery_elapsed_ns": 2077959,
   "discovery_record_count": 19,
   "fpu_flags": 3,
   "recurse_samples": [
