@@ -57,8 +57,6 @@
 //!
 //! # Features
 //!
-//! - `stack-paint`: Paints unused stack memory with `0xCDCD_CDCD` sentinels to
-//!   measure high-watermark stack depth.
 //! - `diagnostics`: Exposes the built-in self-diagnostic suite (`suite_id = 0`)
 //!   with `tare`, `spin`, `spin_unmasked`, and `recurse`.
 //! - `diagnostics-fault`: Enables destructive fault-injection cases (`panic`,

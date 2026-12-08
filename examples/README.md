@@ -23,7 +23,7 @@ directly via the root workspace.
 | [`fixed_point_math.rs`](fixed_point_math.rs)           | Example binary    | Q16.16 fixed-point scalar arithmetic, saturation & IIR filter        | `cargo run --example fixed_point_math`      |
 | [`dsp_spectral_analysis.rs`](dsp_spectral_analysis.rs) | Example binary    | Radix-2 FFT spectral analysis, tone detection & IFFT reconstruction  | `cargo run --example dsp_spectral_analysis` |
 | [`subprograms/`](subprograms/)                         | Standalone crates | Architecture backends that implement `control_rs::math::subprograms` | Inside each crate                           |
-| [`qemu/`](qemu/)                                       | Firmware package  | Bare-metal ETS runners (Cortex-M7, RISC-V)                           | `examples/qemu/` or `cargo qemu`            |
+| [`qemu/`](qemu/)                                       | Firmware package  | Bare-metal ETS runners (Cortex-M7, RISC-V)                           | `examples/qemu/` or `examples/diagnostic_session/` |
 | [`teensy4/`](teensy4/)                                 | Firmware package  | Teensy 4.0 ETS over USB CDC                                          | `examples/teensy4/` or `cargo teensy`       |
 
 ---
@@ -101,24 +101,7 @@ QEMU.
 [`qemu/`](qemu/) is validation firmware for the Embedded Test Server, not a
 BLAS backend. It does not grow CMSIS/NMSIS link steps.
 
-Interactive (workspace root):
-
-```bash
-cargo qemu
-```
-
-Headless, from the firmware package (aliases live in
-`examples/qemu/.cargo/config.toml`):
-
-```bash
-cd examples/qemu
-cargo arm-hf      # thumbv7em-none-eabihf, MPS2-AN500
-cargo arm-sf      # thumbv7em-none-eabi
-cargo riscv32     # riscv32imac-unknown-none-elf, virt
-cargo riscv64     # riscv64gc-unknown-none-elf, virt
-```
-
-See [`qemu/README.md`](qemu/README.md).
+Run via `diagnostic_session` (the CI path) or build directly from `examples/qemu/`. See [`qemu/README.md`](qemu/README.md).
 
 ---
 
