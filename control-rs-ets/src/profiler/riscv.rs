@@ -104,11 +104,12 @@ impl CPUProfiler for RiscvProfiler {
 
     #[inline(always)]
     unsafe fn paint_stack(&self, sp: usize) {
-        let stack_end = self.get_stack_end();
-        if sp <= stack_end {
+        let stack_end = self.get_stack_end().saturating_add(3) & !0x3;
+        let aligned_sp = sp & !0x3;
+        if aligned_sp <= stack_end {
             return;
         }
-        // SAFETY: Zero-frame stack painting with `options(nostack)` writes sentinels strictly in `[stack_end, sp)`.
+        // SAFETY: Zero-frame stack painting with `options(nostack)` writes 4-byte aligned sentinels strictly in `[stack_end, aligned_sp)`.
         unsafe {
             core::arch::asm!(
                 "2:",
@@ -118,7 +119,7 @@ impl CPUProfiler for RiscvProfiler {
                 "j 2b",
                 "3:",
                 ptr = inout(reg) stack_end => _,
-                sp = in(reg) sp,
+                sp = in(reg) aligned_sp,
                 sentinel = in(reg) 0xCDCD_CDCDu32,
                 options(nostack),
             );

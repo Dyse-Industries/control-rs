@@ -990,6 +990,15 @@ mod tests {
 
     #[test]
     fn test_server_discovery() {
+        #[cfg(target_has_atomic = "8")]
+        crate::settings::tests::run_in_subprocess(
+            "server::tests::test_server_discovery",
+            run_server_discovery,
+        );
+    }
+
+    #[cfg(target_has_atomic = "8")]
+    fn run_server_discovery() {
         let _guard = lock_setting();
         TEST_U8_BUF.set(42);
         let comms = MockComms::with_commands(&[Command::ListSuites]);
@@ -1046,6 +1055,15 @@ mod tests {
 
     #[test]
     fn test_golden_diagnostic_suite_discovery_stream() {
+        #[cfg(target_has_atomic = "8")]
+        crate::settings::tests::run_in_subprocess(
+            "server::tests::test_golden_diagnostic_suite_discovery_stream",
+            run_golden_diagnostic_suite_discovery_stream,
+        );
+    }
+
+    #[cfg(target_has_atomic = "8")]
+    fn run_golden_diagnostic_suite_discovery_stream() {
         DIAG_SPIN_ITERS.set(10_000);
         DIAG_RECURSE_DEPTH.set(16);
         let comms = MockComms::with_commands(&[]);
@@ -1057,7 +1075,10 @@ mod tests {
 
         let payloads = server.context.comms.inner().decoded_payloads();
         let expected_tests = u16::try_from(DIAGNOSTIC_EXECS.len()).unwrap();
-        assert_eq!(payloads.len(), 1 + 1 + usize::from(expected_tests) + 2 + 1);
+        assert_eq!(
+            payloads.len(),
+            usize::from(expected_tests).saturating_add(5)
+        );
 
         assert_eq!(
             decode_at(&payloads, 1),
@@ -1075,7 +1096,7 @@ mod tests {
             GOLDEN_DIAG_CASES.into_iter().enumerate()
         {
             assert_eq!(
-                decode_at(&payloads, 2 + idx),
+                decode_at(&payloads, idx.saturating_add(2)),
                 Telemetry::TestInfo(TestInfo {
                     description,
                     name,
@@ -1086,7 +1107,7 @@ mod tests {
             );
         }
 
-        let set_base = 2 + usize::from(expected_tests);
+        let set_base = usize::from(expected_tests).saturating_add(2);
         assert_eq!(
             decode_at(&payloads, set_base),
             Telemetry::SettingInfo(SettingInfo {
@@ -1098,7 +1119,7 @@ mod tests {
             })
         );
         assert_eq!(
-            decode_at(&payloads, set_base + 1),
+            decode_at(&payloads, set_base.saturating_add(1)),
             Telemetry::SettingInfo(SettingInfo {
                 description: "Recursion depth for recurse",
                 name: "recurse_depth",
@@ -1297,61 +1318,75 @@ mod tests {
 
     #[test]
     fn test_server_set_setting() {
-        let _guard = lock_setting();
-        let sid = u16::from(cfg!(feature = "diagnostics"));
-        let comms = MockComms::with_commands(&[Command::SetSetting {
-            suite_id: sid,
-            setting_id: 0,
-            value: SettingValue::U8(100),
-        }]);
-        let context = Context::new(comms, MockProfiler, default_board());
-        let (res, server) = run_bounded(Server::new(context, SUITES));
-        assert_eq!(res, Err("Exit loop"));
+        #[cfg(target_has_atomic = "8")]
+        crate::settings::tests::run_in_subprocess(
+            "server::tests::test_server_set_setting",
+            || {
+                let _guard = lock_setting();
+                let sid = u16::from(cfg!(feature = "diagnostics"));
+                let comms = MockComms::with_commands(&[Command::SetSetting {
+                    suite_id: sid,
+                    setting_id: 0,
+                    value: SettingValue::U8(100),
+                }]);
+                let context =
+                    Context::new(comms, MockProfiler, default_board());
+                let (res, server) = run_bounded(Server::new(context, SUITES));
+                assert_eq!(res, Err("Exit loop"));
 
-        let p = server.context.comms.inner().decoded_payloads();
-        assert_eq!(p.len(), 1);
-        assert_eq!(
-            decode_at(&p, 0),
-            Telemetry::SettingInfo(SettingInfo {
-                description: "test_u8_desc",
-                name: "test_u8",
-                setting_id: 0,
-                suite_id: sid,
-                value: SettingValue::U8(100),
-            })
+                let p = server.context.comms.inner().decoded_payloads();
+                assert_eq!(p.len(), 1);
+                assert_eq!(
+                    decode_at(&p, 0),
+                    Telemetry::SettingInfo(SettingInfo {
+                        description: "test_u8_desc",
+                        name: "test_u8",
+                        setting_id: 0,
+                        suite_id: sid,
+                        value: SettingValue::U8(100),
+                    })
+                );
+                assert_eq!(TEST_U8_BUF.get(), 100);
+                TEST_U8_BUF.set(42);
+            },
         );
-        assert_eq!(TEST_U8_BUF.get(), 100);
-        TEST_U8_BUF.set(42);
     }
 
     #[test]
     fn test_server_set_setting_type_mismatch() {
-        let _guard = lock_setting();
-        TEST_U8_BUF.set(42);
-        let sid = u16::from(cfg!(feature = "diagnostics"));
-        let comms = MockComms::with_commands(&[Command::SetSetting {
-            suite_id: sid,
-            setting_id: 0,
-            value: SettingValue::U32(999),
-        }]);
-        let context = Context::new(comms, MockProfiler, default_board());
-        let (res, server) = run_bounded(Server::new(context, SUITES));
-        assert_eq!(res, Err("Exit loop"));
+        #[cfg(target_has_atomic = "8")]
+        crate::settings::tests::run_in_subprocess(
+            "server::tests::test_server_set_setting_type_mismatch",
+            || {
+                let _guard = lock_setting();
+                TEST_U8_BUF.set(42);
+                let sid = u16::from(cfg!(feature = "diagnostics"));
+                let comms = MockComms::with_commands(&[Command::SetSetting {
+                    suite_id: sid,
+                    setting_id: 0,
+                    value: SettingValue::U32(999),
+                }]);
+                let context =
+                    Context::new(comms, MockProfiler, default_board());
+                let (res, server) = run_bounded(Server::new(context, SUITES));
+                assert_eq!(res, Err("Exit loop"));
 
-        let p = server.context.comms.inner().decoded_payloads();
-        assert_eq!(p.len(), 2);
-        assert!(matches!(decode_at(&p, 0), Telemetry::Log(_)));
-        assert_eq!(
-            decode_at(&p, 1),
-            Telemetry::SettingInfo(SettingInfo {
-                description: "test_u8_desc",
-                name: "test_u8",
-                setting_id: 0,
-                suite_id: sid,
-                value: SettingValue::U8(42),
-            })
+                let p = server.context.comms.inner().decoded_payloads();
+                assert_eq!(p.len(), 2);
+                assert!(matches!(decode_at(&p, 0), Telemetry::Log(_)));
+                assert_eq!(
+                    decode_at(&p, 1),
+                    Telemetry::SettingInfo(SettingInfo {
+                        description: "test_u8_desc",
+                        name: "test_u8",
+                        setting_id: 0,
+                        suite_id: sid,
+                        value: SettingValue::U8(42),
+                    })
+                );
+                assert_eq!(TEST_U8_BUF.get(), 42);
+            },
         );
-        assert_eq!(TEST_U8_BUF.get(), 42);
     }
 
     #[test]
@@ -1393,6 +1428,15 @@ mod tests {
 
     #[test]
     fn test_server_diagnostic_suite_enabled_indexing() {
+        #[cfg(target_has_atomic = "8")]
+        crate::settings::tests::run_in_subprocess(
+            "server::tests::test_server_diagnostic_suite_enabled_indexing",
+            run_server_diagnostic_suite_enabled_indexing,
+        );
+    }
+
+    #[cfg(target_has_atomic = "8")]
+    fn run_server_diagnostic_suite_enabled_indexing() {
         assert_eq!(
             Server::<MockComms, MockProfiler>::resolve_suite_with(
                 SUITES, 0, true
@@ -1446,43 +1490,54 @@ mod tests {
 
     #[test]
     fn test_server_diagnostic_suite_disabled_indexing() {
-        assert_eq!(
-            Server::<MockComms, MockProfiler>::resolve_suite_with(
-                SUITES, 0, false
-            )
-            .unwrap()
-            .name,
-            "mock_suite"
-        );
-        assert!(
-            Server::<MockComms, MockProfiler>::resolve_suite_with(
-                SUITES, 1, false
-            )
-            .is_none()
-        );
+        #[cfg(target_has_atomic = "8")]
+        crate::settings::tests::run_in_subprocess(
+            "server::tests::test_server_diagnostic_suite_disabled_indexing",
+            || {
+                assert_eq!(
+                    Server::<MockComms, MockProfiler>::resolve_suite_with(
+                        SUITES, 0, false
+                    )
+                    .unwrap()
+                    .name,
+                    "mock_suite"
+                );
+                assert!(
+                    Server::<MockComms, MockProfiler>::resolve_suite_with(
+                        SUITES, 1, false
+                    )
+                    .is_none()
+                );
 
-        let mut server = Server::new(
-            Context::new(
-                MockComms::with_commands(&[]),
-                MockProfiler,
-                default_board(),
-            ),
-            SUITES,
-        );
-        server.stream_discovery_with(false).unwrap();
-        let payloads = server.context.comms.inner().decoded_payloads();
-        let mut suites_seen = Vec::new();
-        for p in &payloads {
-            if let Telemetry::SuiteInfo(s) = postcard::from_bytes(p).unwrap() {
-                suites_seen.push((
-                    s.suite_id,
-                    std::string::ToString::to_string(s.name),
-                ));
-            }
-        }
-        assert_eq!(
-            suites_seen,
-            std::vec![(0, std::string::ToString::to_string("mock_suite"))]
+                let mut server = Server::new(
+                    Context::new(
+                        MockComms::with_commands(&[]),
+                        MockProfiler,
+                        default_board(),
+                    ),
+                    SUITES,
+                );
+                server.stream_discovery_with(false).unwrap();
+                let payloads = server.context.comms.inner().decoded_payloads();
+                let mut suites_seen = Vec::new();
+                for p in &payloads {
+                    if let Telemetry::SuiteInfo(s) =
+                        postcard::from_bytes(p).unwrap()
+                    {
+                        suites_seen.push((
+                            s.suite_id,
+                            std::string::ToString::to_string(s.name),
+                        ));
+                    }
+                }
+                assert_eq!(
+                    suites_seen,
+                    std::vec![(
+                        0,
+                        std::string::ToString::to_string("mock_suite")
+                    )]
+                );
+            },
         );
     }
 

@@ -308,6 +308,72 @@ mod tests {
     use crate::server::BoardInfo;
     use crate::test_support::{MockComms, ScriptedProfiler};
 
+    type EventLog =
+        std::rc::Rc<std::cell::RefCell<std::vec::Vec<&'static str>>>;
+
+    struct TraceComms {
+        inner: MockComms,
+        log: EventLog,
+    }
+
+    struct TraceProfiler {
+        log: EventLog,
+    }
+
+    impl CPUProfiler for TraceProfiler {
+        type Cycles = u64;
+        type Timestamp = u64;
+
+        fn disable_interrupts<F: FnOnce() -> R, R>(&self, f: F) -> R {
+            f()
+        }
+        fn disable_interrupts_permanently(&self) {
+            self.log.borrow_mut().push("disable_interrupts_permanently");
+        }
+        fn elapsed_nanos(&self, _: u64, _: u64) -> u64 {
+            0
+        }
+        fn exit(&self) -> ! {
+            panic!("exit")
+        }
+        fn get_cycles(&self) -> u64 {
+            0
+        }
+        fn get_sp(&self) -> usize {
+            0
+        }
+        fn get_stack_end(&self) -> usize {
+            0
+        }
+        fn read_timestamp(&self) -> u64 {
+            0
+        }
+        fn reset(&self) -> ! {
+            self.log.borrow_mut().push("reset");
+            panic!("reset")
+        }
+    }
+
+    impl HostComms for TraceComms {
+        type Error = &'static str;
+
+        fn close_on_failure(&mut self) {
+            self.log.borrow_mut().push("close_on_failure");
+            self.inner.close_on_failure();
+        }
+        fn flush(&mut self) -> Result<(), Self::Error> {
+            self.inner.flush()
+        }
+        fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+            self.log.borrow_mut().push("read");
+            self.inner.read(buf)
+        }
+        fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
+            self.log.borrow_mut().push("write");
+            self.inner.write(bytes)
+        }
+    }
+
     const fn dummy_board() -> BoardInfo {
         BoardInfo {
             board_id: 0,
@@ -496,5 +562,40 @@ mod tests {
         };
         assert!(writer.write_str("Hello").is_err());
         assert_eq!(writer.pos, 0);
+    }
+
+    #[test]
+    fn test_handle_failure_disables_interrupts_before_poll() {
+        let _guard = crate::test_support::lock_current_indices();
+        CURRENT_SUITE.set_idle();
+        CURRENT_TEST.set_idle();
+
+        let log =
+            std::rc::Rc::new(std::cell::RefCell::new(std::vec::Vec::new()));
+        let comms = TraceComms {
+            inner: MockComms::with_commands(&[Command::TryReset]),
+            log: std::rc::Rc::clone(&log),
+        };
+        let profiler = TraceProfiler {
+            log: std::rc::Rc::clone(&log),
+        };
+        let mut context = Context::new(comms, profiler, dummy_board());
+        let res =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                handle_failure(&mut context, "panic msg", "file.rs", 42, true);
+            }));
+        assert!(res.is_err());
+
+        let events = log.borrow();
+        assert_eq!(
+            events.first().copied(),
+            Some("disable_interrupts_permanently")
+        );
+        assert!(events.contains(&"write"));
+        assert!(events.contains(&"read"));
+        let len = events.len();
+        assert!(len >= 2);
+        assert_eq!(events.get(len - 2).copied(), Some("close_on_failure"));
+        assert_eq!(events.get(len - 1).copied(), Some("reset"));
     }
 }
