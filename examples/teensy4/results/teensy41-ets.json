@@ -1,12 +1,12 @@
 {
-  "firmware_sha256": "61e3194b1a34aad2d6102f9850176981dede7f61d9fcc281f8bce17ed3260c13",
+  "firmware_sha256": "d6d86ebd0b2b29c3c2124067f70bccc22e079eaec29ce24a3cf2bda5a1c48f4e",
   "host_runner_sha256": "5e1eec216bcbcfff975cb2c6f068f08b0ed9469daa80c4977769b42a5635e377",
   "lockfile_sha256": "389e33495a7bfb14f0f572fb423c9793ef7f72833f57320aed304238bd7fb346",
   "exception_captured": true,
   "panic_captured": true,
   "board_id": 1025,
   "core_clock_hz": 600000000,
-  "discovery_elapsed_ns": 2185000,
+  "discovery_elapsed_ns": 2605500,
   "discovery_record_count": 19,
   "fpu_flags": 3,
   "recurse_samples": [
@@ -26,117 +26,117 @@
   "setting_echo_ok": true,
   "spin_samples": [
     {
-      "cycles": 28900,
-      "iters": 14409,
+      "cycles": 28483,
+      "iters": 14184,
       "stack_peak": 28,
-      "time_ns": 48241
+      "time_ns": 47545
     },
     {
-      "cycles": 28900,
-      "iters": 14409,
+      "cycles": 28483,
+      "iters": 14184,
       "stack_peak": 28,
-      "time_ns": 48241
+      "time_ns": 47545
     },
     {
-      "cycles": 28900,
-      "iters": 14409,
+      "cycles": 28483,
+      "iters": 14184,
       "stack_peak": 28,
-      "time_ns": 48241
+      "time_ns": 47545
     },
     {
-      "cycles": 144174,
-      "iters": 72046,
+      "cycles": 141957,
+      "iters": 70921,
       "stack_peak": 28,
-      "time_ns": 240365
+      "time_ns": 236668
     },
     {
-      "cycles": 144174,
-      "iters": 72046,
+      "cycles": 141957,
+      "iters": 70921,
       "stack_peak": 28,
-      "time_ns": 240365
+      "time_ns": 236668
     },
     {
-      "cycles": 144174,
-      "iters": 72046,
+      "cycles": 141957,
+      "iters": 70921,
       "stack_peak": 28,
-      "time_ns": 240365
+      "time_ns": 236668
     },
     {
-      "cycles": 288266,
-      "iters": 144092,
+      "cycles": 283801,
+      "iters": 141843,
       "stack_peak": 28,
-      "time_ns": 480518
+      "time_ns": 473075
     },
     {
-      "cycles": 288266,
-      "iters": 144092,
+      "cycles": 283801,
+      "iters": 141843,
       "stack_peak": 28,
-      "time_ns": 480518
+      "time_ns": 473075
     },
     {
-      "cycles": 288266,
-      "iters": 144092,
+      "cycles": 283801,
+      "iters": 141843,
       "stack_peak": 28,
-      "time_ns": 480518
+      "time_ns": 473075
     },
     {
-      "cycles": 432358,
-      "iters": 216138,
+      "cycles": 425645,
+      "iters": 212765,
       "stack_peak": 28,
-      "time_ns": 720671
+      "time_ns": 709481
     },
     {
-      "cycles": 432358,
-      "iters": 216138,
+      "cycles": 425645,
+      "iters": 212765,
       "stack_peak": 28,
-      "time_ns": 720671
+      "time_ns": 709481
     },
     {
-      "cycles": 432358,
-      "iters": 216138,
+      "cycles": 425645,
+      "iters": 212765,
       "stack_peak": 28,
-      "time_ns": 720671
+      "time_ns": 709481
     },
     {
-      "cycles": 518812,
-      "iters": 259365,
+      "cycles": 510753,
+      "iters": 255319,
       "stack_peak": 28,
-      "time_ns": 864761
+      "time_ns": 851328
     },
     {
-      "cycles": 518812,
-      "iters": 259365,
+      "cycles": 510753,
+      "iters": 255319,
       "stack_peak": 28,
-      "time_ns": 864761
+      "time_ns": 851328
     },
     {
-      "cycles": 518812,
-      "iters": 259365,
+      "cycles": 510753,
+      "iters": 255319,
       "stack_peak": 28,
-      "time_ns": 864761
+      "time_ns": 851328
     }
   ],
   "spin_unmasked_samples": [
     {
-      "cycles": 5764108,
-      "iters": 2881844,
+      "cycles": 5674203,
+      "iters": 2836879,
       "stack_peak": 72,
-      "time_ns": 9606921
+      "time_ns": 9457080
     },
     {
-      "cycles": 28820154,
-      "iters": 14409221,
+      "cycles": 28370460,
+      "iters": 14184397,
       "stack_peak": 72,
-      "time_ns": 48033665
+      "time_ns": 47284175
     },
     {
-      "cycles": 115280382,
-      "iters": 57636887,
+      "cycles": 113481528,
+      "iters": 56737588,
       "stack_peak": 72,
-      "time_ns": 192134045
+      "time_ns": 189135955
     }
   ],
   "tare_cycles": 20,
-  "tare_time_ns": 108,
+  "tare_time_ns": 106,
   "type_mismatch_rejected": true
 }
