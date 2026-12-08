@@ -49,7 +49,7 @@ Primary usage scenarios:
   solvers ($A x = b$), triangular solvers, and matrix factorizations (LU,
   Cholesky, $LDL^T$, QR) return explicit error variants (`LinAlgError`) when
   inputs are singular, rank-deficient, or non-positive-definite (Anderson et
-  al., 1999). Numerical failures must never panic or silently corrupt downstream
+  al., 1999). Numerical failures must never panic or corrupt downstream
   state estimates.
 - **FR-4 - Coordinate Element Access**: Element indexing by 2D
   coordinates $(i, j)$ accesses the correct logical entry for both row-major and
@@ -190,7 +190,7 @@ argument and not a runtime query: it is carried by the leaf's strides.
 `DenseStorage` exposes `r_stride() -> isize` and `c_stride() -> isize`, and
 the address of $(r, c)$ is $r \cdot RS + c \cdot CS$ (`storage-design.md`
 C-1). Column-major leaves report $RS = 1, CS = R$; row-major leaves report
-$RS = C, CS = 1$. Leaves that are additionally contiguous expose
+$RS = C, CS = 1$. Leaves that are also contiguous expose
 `const ORDER: MatrixLayout` through `ContiguousStorage<T>` for C-ABI and FFI
 hand-off only (§4.3).
 
@@ -428,7 +428,7 @@ backend is not a 5th generic parameter on the `Matrix` struct.
       matrix on the stack (convenience API for small shapes).
     - Algebraic $A^T x$ / $A^T B$ without a new buffer: pass
       `Trans::Trans` (or `Trans::ConjTrans` for the adjoint $A^H$) into
-      `Gemv`/`Gemm` (`subprograms-design.md` C-2). Alternatively
+      `Gemv`/`Gemm` (`subprograms-design.md` C-2). As an alternative,
       `transpose_view()` produces a stride-swapped `StorageView` with no
       copy (§4.3.1); the adjoint is only available as `Trans::ConjTrans`,
       since conjugation has no representation as a stride.
@@ -690,7 +690,7 @@ where
 }
 ```
 
-The signatures differ deliberately. `get` returns `Option<&T>` because every
+The signatures differ by design. `get` returns `Option<&T>` because every
 in-bounds coordinate of a strided backend names a stored element. `value`
 returns `Option<T>` by value because a structurally implied entry (a
 reflected element, a unit diagonal, an off-triangle zero) is computed, not
@@ -842,7 +842,7 @@ Exposing convenient, immutable linear algebra signatures like
 Using raw const generics (`[[T; R]; C]`) as the primary matrix
 interface versus type-level dimension traits (`Dim`) was evaluated:
 
-- **Raw Const Generics Limitations**: Stable Rust currently limits const generic
+- **Raw Const Generics Limitations**: Stable Rust limits const generic
   arithmetic in public trait bounds (for example, expressing that
   multiplying $M \times N$ by $N \times P$ yields $M \times P$).
 - **Selected `Dim` + Decoupled Storage Architecture**: Combining the `Dim` trait

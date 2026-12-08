@@ -529,7 +529,7 @@ where
         Const<P>: Dim,
     {
         let mut out = ArrayPolynomial::<T, P>::zero();
-        // Silently discards ConversionError::DimensionMismatch if P < N + M - 1 (polynomial-design.md §8).
+        // Discards ConversionError::DimensionMismatch if P < N + M - 1 (polynomial-design.md §8).
         let _ = C::convolve_input(
             self.as_slice(),
             rhs.as_slice(),

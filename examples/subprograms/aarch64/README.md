@@ -40,7 +40,7 @@ use control_rs::math::subprograms::level1::Axpy;
 NeonBlas::axpy(2.5, &x, &mut y);
 ```
 
-NEON is baseline on every `aarch64-*` target; there is no runtime feature
+NEON is baseline on every `aarch64-*` target, with no runtime feature
 gate. `AccelerateBlas` is an FFI substitute in this crate, not a fifth
 architecture.
 

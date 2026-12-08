@@ -38,7 +38,7 @@ fn encirclements_known_cases() {
         ArrayTransferFunction::<f64, 1, 2>::continuous([2.0], [-1.0, 1.0]);
     let got = count(&open_unstable).unwrap();
     assert_eq!((got.encirclements, got.open_loop_rhp), (-1, 1));
-    // Integrating plant L = 1 / (s (s + 1)): closed loop stable.
+    // Integrating plant `L = 1 / (s (s + 1))`: closed loop stable.
     let integrating =
         ArrayTransferFunction::<f64, 1, 3>::continuous([1.0], [0.0, 1.0, 1.0]);
     let got = count(&integrating).unwrap();
@@ -107,7 +107,7 @@ fn contour_indents_around_axis_pole() {
         ArrayTransferFunction::<f64, 1, 3>::continuous([1.0], [0.0, 1.0, 1.0]);
     let mut contour = [Complex::new(0.0, 0.0); 3];
     nyquist_encirclements(&sys, 100.0, r, &mut contour).unwrap();
-    // Middle sample w = 0 moves to s = r: L = 1 / (r (r + 1)).
+    // Middle sample `w = 0` moves to `s = r`: `L = 1 / (r (r + 1))`.
     let expected = 1.0 / (r * (r + 1.0));
     assert!(((contour[1].re - expected) / expected).abs() < 1e-9);
     assert!(contour[1].im.abs() < 1e-9 * expected);

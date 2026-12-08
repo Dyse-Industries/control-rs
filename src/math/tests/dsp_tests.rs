@@ -165,7 +165,7 @@ pub mod dsp_test_suite {
     }
 
     #[test]
-    /// Verifies convolution handles empty input or empty kernel arrays gracefully.
+    /// Verifies convolution handles empty input or empty kernel arrays.
     fn test_dsp_convolution_empty() {
         let input = [];
         let kernel = [1.0];
@@ -179,7 +179,7 @@ pub mod dsp_test_suite {
     }
 
     #[test]
-    /// An empty operand returns early and leaves a non-empty output untouched.
+    /// An empty operand returns without writing and leaves a non-empty output untouched.
     fn test_dsp_convolution_empty_operand_leaves_output() {
         let mut out_a = [9.0_f64; 3];
         DefaultDsp::convolve_input(&[1.0, 2.0, 3.0], &[], &mut out_a).unwrap();

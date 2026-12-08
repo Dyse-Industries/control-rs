@@ -7,7 +7,7 @@
 > it." [1]
 
 The Embedded Test Server (ETS) aligns control-system design with target silicon
-from early algorithm development through hardware qualification, executing the
+from initial algorithm development through hardware qualification, executing the
 same `#![no_std]` test, benchmark, and telemetry workflows across host unit
 tests, pre-silicon instruction-set emulation, and physical microcontrollers.
 
@@ -80,7 +80,7 @@ flowchart LR
 ```
 
 *Figure 3.1: Algorithm & Unit Test Execution - Host-native algorithmic
-verification during early stage control design and continuous integration.*
+verification during initial-stage control design and continuous integration.*
 
 ### 3.2 Target Emulation (QEMU)
 

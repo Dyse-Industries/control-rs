@@ -130,7 +130,7 @@ where
     zip_with(a, b, |x, y| x - y)
 }
 
-/// Applies `f` to corresponding elements of two equally shaped matrices.
+/// Applies `f` to corresponding elements of two matching-shape matrices.
 fn zip_with<const R: usize, const C: usize>(
     a: &Owned<f64, R, C>,
     b: &Owned<f64, R, C>,

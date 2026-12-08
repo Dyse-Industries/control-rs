@@ -255,7 +255,7 @@ Computational class only (`INFO > 0`; Anderson et al., 1999):
   exists because ndarray shapes are runtime (ndarray-linalg, 2026);
   that rationale does not apply here (FR-2).
 
-Shipped `CholeskyDecomposition` / `LdltDecomposition` currently map a
+Shipped `CholeskyDecomposition` / `LdltDecomposition` map a
 non-positive pivot to `SingularMatrix`. `Potrf` uses
 `NotPositiveDefinite`. Whether Matrix wrappers switch when they delegate
 to `Potrf` is a `matrix-design.md` change, not this module's.
@@ -389,7 +389,7 @@ add no allocation.
   `polynomial-design.md` §4.5 names `ConversionError::DimensionMismatch`
   from `Convolution`. FR-3 holds at those three documents. `src/math/dsp.rs`
   returns that arm on a short output (`dsp.rs` `convolve_input`), meeting
-  §6 item 2. Interconnection callers in `transfer_function` currently
+  §6 item 2. Interconnection callers in `transfer_function`
   discard it (`transfer-function-design.md` §8).
 - **`faer-rs` unresearched (open, low priority)**:
   faer-rs's dimension-mismatch convention is not established from its

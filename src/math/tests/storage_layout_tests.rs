@@ -1,5 +1,5 @@
 //! Layout oracle for packed structured storage: every owned type and view is
-//! swept over all in-range and just-out-of-range indices, and compared with a
+//! swept over all in-range and one-past-end indices, and compared with a
 //! reference built by enumerating the packing order.
 
 use crate::math::complex_num::{Complex, Complex64};

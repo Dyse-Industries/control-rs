@@ -337,7 +337,7 @@ projections.
       `Const`×`Const`.
     - *Out-of-bounds immediate failure*: Verify that attempting to use
       `Const<N>` outside C-1 (for example `Const<1025>` or `Const<10000>`) as a `Dim`
-      fails immediately at compile time at the `Dim` trait boundary (`the trait
+      fails at compile time at the `Dim` trait boundary (`the trait
      bound Const<...>: Dim is not satisfied`), preventing deferred compile-time
       failure cascades in downstream arithmetic operations. `Const<10000>: Dim`
       is this check. It does not require `Const<100>: DimMul<Const<100>>` to

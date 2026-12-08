@@ -15,7 +15,7 @@ documentation must adhere to the following rules:
   Do not use outer doc comments (`///` or `/**`) placed directly above module
   declarations (for example, `pub mod my_module;`). Placing module-level docs at
   the top of the file keeps the module definition clean and ensures the rustdoc
-  output is correctly associated with the module content.
+  output is associated with the module content.
 * **Language, Tone and Tense**: Write in clear, concise and professional
   English. Avoid marketing jargon, colloquialisms and excessive formalities.
   Focus on providing precise technical information. Always use present tense,
@@ -41,7 +41,7 @@ safety manual for the crate.
   implemented in the crate.
 * **Usage**: A practical example demonstrating the crate's primary use case.
   This example must be runnable with cargo test.
-* **Features**: A list and explanation of all cargo features, especially those
+* **Features**: A list and explanation of all cargo features, including those
   that alter functionality or introduce
   dependencies.
 * **Limitations**: A clear statement of any known limitations, assumptions or
@@ -142,8 +142,8 @@ list below:
   This includes, but is not limited to,
   the state of hardware, the validity of inputs and the expected configuration
   of the system.
-* Post-conditions: The state of the system after the function has executed
-  successfully. This describes the expected
+* Post-conditions: The state of the system after the function has executed.
+  This describes the expected
   outputs and any side effects.
 * Invariants: The properties that are guaranteed to remain unchanged during the
   execution of the function.

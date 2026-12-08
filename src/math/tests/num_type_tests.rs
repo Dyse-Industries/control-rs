@@ -213,7 +213,7 @@ pub mod num_type_test_suite {
     }
 
     #[test]
-    /// Verifies that unnamed C-1 values implement Dim and arithmetic correctly
+    /// Verifies that unnamed C-1 values implement Dim and arithmetic
     /// (C-1 and FR-3 of `num-types-design.md`).
     fn test_num_type_unnamed_c1_constants() {
         assert_eq!(<Const<200> as Dim>::USIZE, 200);
