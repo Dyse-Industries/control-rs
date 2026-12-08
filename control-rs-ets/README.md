@@ -20,41 +20,34 @@ timer, then pass both to `Context`:
 #![no_std]
 #![no_main]
 
-use control_rs_ets::comms::{Command, FrameReader, HostComms, Telemetry, frame_telemetry};
-use control_rs_ets::server::Context;
+use control_rs_ets::comms::HostComms;
+use control_rs_ets::server::{BoardInfo, Context};
 use control_rs_ets::CPUProfiler;
 use control_rs_macros::{ets_setup, ets_suite};
 
 // 1. Define target-side communication channel (e.g., UART or Semihosting)
-struct UartComms {
-    reader: FrameReader,
-}
+struct UartComms;
 
 impl HostComms for UartComms {
     type Error = ();
 
-    fn poll_command(&mut self) -> Result<Option<Command>, Self::Error> {
-        // Retrieve byte from hardware peripheral non-blockingly
-        if let Some(byte) = read_uart_byte() {
-            if let Some(payload) = self.reader.handle_byte(byte) {
-                if let Ok(cmd) = postcard::from_bytes(payload) {
-                    return Ok(Some(cmd));
-                }
-            }
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        let mut count = 0;
+        while count < buf.len() {
+            let Some(byte) = read_uart_byte() else {
+                break;
+            };
+            buf[count] = byte;
+            count += 1;
         }
-        Ok(None)
+        Ok(count)
     }
 
-    fn send_telemetry(&mut self, telemetry: &Telemetry<'_>) -> Result<(), Self::Error> {
-        let mut buf = [0u8; 512];
-        if let Ok(len) = frame_telemetry(telemetry, &mut buf) {
-            for &byte in &buf[..len] {
-                write_uart_byte(byte);
-            }
-            Ok(())
-        } else {
-            Err(())
+    fn write(&mut self, bytes: &[u8]) -> Result<(), Self::Error> {
+        for &byte in bytes {
+            write_uart_byte(byte);
         }
+        Ok(())
     }
 
     fn flush(&mut self) -> Result<(), Self::Error> {
@@ -67,26 +60,26 @@ struct SystemCPUUtils;
 
 impl CPUProfiler for SystemCPUUtils {
     type Cycles = u64;
+    type Timestamp = u64;
+
+    fn elapsed_nanos(&self, t0: u64, t1: u64) -> u64 {
+        t1.saturating_sub(t0)
+    }
 
     fn get_cycles(&self) -> u64 {
         get_cycles()
-    }
-
-    fn get_nanos(&self) -> u64 {
-        get_nanoseconds()
     }
 
     fn get_sp(&self) -> usize {
         get_sp()
     }
 
-    unsafe fn paint_stack(&self, sp: usize) {
-        // Hardware stack painting logic
+    fn get_stack_end(&self) -> usize {
+        0
     }
 
-    unsafe fn read_stack_peak(&self, sp: usize) -> u32 {
-        // Hardware stack peak scanning logic
-        0
+    fn read_timestamp(&self) -> u64 {
+        get_nanoseconds()
     }
 }
 
@@ -112,8 +105,9 @@ pub mod pid_control_suite {
 #[ets_setup]
 fn setup() -> Context<UartComms, SystemCPUUtils> {
     Context::new(
-        UartComms { reader: FrameReader::new() },
+        UartComms,
         SystemCPUUtils,
+        BoardInfo::from_target(1, 100_000_000),
     )
 }
 ```
