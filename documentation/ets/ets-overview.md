@@ -8,7 +8,7 @@
 
 ### 1. Introduction
 
-`control-rs` provides a unified testing and simulation architecture (ADR-0002)
+`control-rs` provides a unified testing and simulation architecture (ADR-0004)
 spanning from host-side math verification to embedded atomic kernel benchmarks,
 Hardware-in-the-Loop (HIL) plant simulation and unmodified Device Under Test
 (DUT) execution. Layers are defined once, in `embedded-test-server-design.md`.
@@ -36,7 +36,7 @@ the DUT outputs. Harness design is outside the current documents.
 The ETS infrastructure is decomposed into specialized crates and architectural
 domains, each specified by an authoritative design document:
 
-1. **Architecture Decision Record**: [0002-single-job-executive-for-ets-and-hil.md](../adr/0002-single-job-executive-for-ets-and-hil.md)
+1. **Architecture Decision Record**: [0004-single-job-executive-for-ets-and-hil.md](../adr/0004-single-job-executive-for-ets-and-hil.md)
    records the single-job executive decision and the review ground rules.
 2. **ETS Requirements and Layers**: [embedded-test-server-design.md](embedded-test-server-design.md)
    owns the ETS requirements, the layer vocabulary and the component map.

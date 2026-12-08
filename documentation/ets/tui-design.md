@@ -16,7 +16,7 @@ execution. The TUI provides developers with a dynamic, real-time dashboard
 displaying system metadata, test suite namespaces, cycle-level execution
 statistics, target logs and online parameter reflection for tuning.
 
-In the single-job executive architecture (ADR-0002), the TUI is a frontend over
+In the single-job executive architecture (ADR-0004), the TUI is a frontend over
 one `Session` (`ets-host-design.md`). A worker thread owns the session; the UI
 thread sends requests and receives updates, so terminal rendering never
 interferes with target execution or a running task.
@@ -361,7 +361,7 @@ No frame-rate bound is asserted. See §6.3.
 | 1.10      | September 24, 2026 | @MitchellDScott | Duration column shows the target-reported `time_us`; §6.3 reference corrected. |
 | 1.11     | September 24, 2026 | @MitchellDScott | FR-1 header shows `TargetInfo` protocol, board, clock and FPU, or the protocol mismatch. |
 | 1.12     | September 28, 2026 | @MitchellDScott | The event loop takes its input from an injected event source (the terminal is the production source) and the discovery retry decision is a pure function, so the loop is testable without a terminal. |
-| 2.0      | October 11, 2026 | @MitchellDScott | Overhaul for unified ETS and HIL (ADR-0002): added parameter tuning console (FR-8), decoupled telemetry consumption (FR-9), simulation isolation invariant (NFR-4), and parameter inspection layout. |
+| 2.0      | October 11, 2026 | @MitchellDScott | Overhaul for unified ETS and HIL (ADR-0004): added parameter tuning console (FR-8), decoupled telemetry consumption (FR-9), simulation isolation invariant (NFR-4), and parameter inspection layout. |
 | 3.0      | October 12, 2026 | @MitchellDScott | Frontend over `Session` on a worker thread: FR-7 reworded as the setting console, FR-8 withdrawn and merged into FR-7, FR-10 and FR-11 added, C-1 and C-2 name `Session`. |
 | 3.1 | October 12, 2026 | @MitchellDScott | Converted numeric citations to author-year; FR-12 added for `Periodic` and `Triggered` controls. |
 | 3.2 | October 12, 2026 | @MitchellDScott | Setting console edits named primitive settings by type: FR-7 reworded. |

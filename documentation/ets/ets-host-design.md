@@ -19,7 +19,7 @@ pipelines.
 
 Prior revisions routed communication through an intermediate `ETSBridge` thread
 pair, an action-queue dispatch layer, and per-run wrapper types (`CaseRun`,
-`TaskRun`). In accordance with `ADR-0002`, this design consolidates the host
+`TaskRun`). In accordance with `ADR-0004`, this design consolidates the host
 architecture around a unified `Session` struct. The `Session` directly owns the
 target I/O connection, eliminating intermediate thread boundaries, action
 queues, and run-wrapper allocations. Host crates maintain strictly zero
@@ -585,7 +585,7 @@ Terminal dependencies (`ratatui`, `crossterm`) are strictly absent.
 | Alternative | Rejected Because | Reference |
 |:------------|:-----------------|:----------|
 | Embed host layer in `control-rs-ets` | Violates C-1. `control-rs-ets` is `#![no_std]` and `#![no_alloc]` for embedded microcontrollers; host orchestration requires threads, OS child processes, and platform serial drivers. | `host-comm-design.md` |
-| Retain `ETSBridge` thread pair and action queues | Rejected per `ADR-0002`. Synchronous ownership in `Session` eliminates thread synchronization overhead, prevents race conditions, and simplifies integration into single-threaded UI run loops. | `ADR-0002` |
+| Retain `ETSBridge` thread pair and action queues | Rejected per `ADR-0004`. Synchronous ownership in `Session` eliminates thread synchronization overhead, prevents race conditions, and simplifies integration into single-threaded UI run loops. | `ADR-0004` |
 | Adopt `probe-rs`/`embedded-test` harness | Flashes firmware and resets hardware between every test case [2], [3]. ETS preserves runtime state across suites, supports live parameter tuning, and avoids flash wear. | [2], [3] |
 | Adopt `postcard-rpc` protocol layer | Introduces an 8-byte endpoint routing header and topic dispatcher [4] that adds unnecessary bandwidth overhead to a fixed, statically known command enum. | [4] |
 | J-Link RTT as primary transport | Restricts the harness to proprietary SEGGER debug probes [5], [6]. USB CDC and QEMU stdio provide universally available transport on all evaluation targets. | [5], [6] |
@@ -694,7 +694,7 @@ devices without attached hardware and OS-level subprocess spawn aborts.
 | 1.0      | September 18, 2026 | @MitchellDScott | Host ETS session library extracted from `control-rs-xtask`; `ETSBridge` and `RunRecord`.                                                                                             |
 | 2.0      | September 25, 2026 | @MitchellDScott | `ets` gate cutover; `TargetInfo` protocol check.                                                                                                                                     |
 | 3.0      | October 1, 2026    | @MitchellDScott | Testability seams and the `fake-link` in-memory link.                                                                                                                                |
-| 4.0      | October 31, 2026   | @MitchellDScott | Unified `Session` architecture directly owning `Target`; drop `ETSBridge` and action queues per `ADR-0002`; parameter mutation caching across resets; closed-loop task stepping; Wire Rev 2. |
+| 4.0      | October 31, 2026   | @MitchellDScott | Unified `Session` architecture directly owning `Target`; drop `ETSBridge` and action queues per `ADR-0004`; parameter mutation caching across resets; closed-loop task stepping; Wire Rev 2. |
 
 ---
 

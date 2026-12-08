@@ -63,8 +63,10 @@ handlers.
   while passing non-primitive statics through unchanged.
 - **FR-5 - Target Entrypoint and Fault Handler Generation (`#[ets_setup]`)**:
   The macro crate must provide the `#[ets_setup]` attribute macro to generate
-  the bare-metal `main` entrypoint, bind the `ETS_SERVER` atomic pointer, and
-  register panic and hardware exception handlers that route diagnostics through
+  the bare-metal `main` entrypoint, store `addr_of_mut!(server)` into the
+  `ETS_SERVER` atomic pointer, and register single-entry panic and hardware
+  exception handlers that claim exclusive ownership via
+  `ETS_SERVER.swap(null_mut(), AcqRel)` and route diagnostics through
   `control-rs-ets::util`.
 - **FR-6 - Ignored Module Functions**: The macro excludes functions with a
   leading underscore
@@ -322,7 +324,7 @@ with [ets-executive-design.md](ets-executive-design.md) §4.1 and §4.5:
 | VC-3.1    | FR-3        | `libtest` | `control_rs_macros::tests::process_const_descriptor_matches_supported_types`                                                                                   | Module `const` items of supported primitive types are converted to `ConstantDescriptor` entries in the constants slice; FR-3 holds iff this condition holds                                                                        |
 | VC-4.1    | FR-4        | `libtest` | `control_rs_macros::tests::process_static_setting_rewrites_supported_types`                                                                                    | Module `static` items of supported primitive types are rewritten into `TripleBuffer` statics and registered as `Setting` entries; FR-4 holds iff both conditions hold                                                              |
 | VC-4.2    | FR-4        | `libtest` | `control_rs_macros::tests::qualified_self_types_are_not_settings`, `control_rs_macros::tests::atomic_wrapper_names_cover_supported_types`                      | Non-setting types pass through unchanged without false setting registration                                                                                                                                                        |
-| VC-5.1    | FR-5        | `libtest` | `control_rs_macros::tests::ets_setup_and_helper_macros_expand`, `control_rs_macros::tests::extract_context_generics_parses_context_path`                       | `#[ets_setup]` extracts `Context<C, P>` generics and emits the bare-metal entrypoint, panic, and exception handlers; FR-5 holds iff this condition holds                                                                           |
+| VC-5.1    | FR-5        | `libtest` | `control_rs_macros::tests::ets_setup_and_helper_macros_expand`, `control_rs_macros::tests::extract_context_generics_parses_context_path`                       | `#[ets_setup]` extracts `Context<C, P>` generics, binds `ETS_SERVER` with `addr_of_mut!`, and emits single-entry panic/exception handlers using `.swap(`; FR-5 holds iff this condition holds                                   |
 | VC-6.1    | FR-6        | `libtest` | `control_rs_macros::tests::process_test_fn_skips_parameterized_helpers`                                                                                        | Functions prefixed with an underscore or taking parameters are excluded from test case registration; FR-6 holds iff this condition holds                                                                                           |
 | VC-7.1    | FR-7        | `libtest` | `control_rs_macros::tests::ets_suite_impl_expands_inline_module_and_rejects_external`, `control_rs_macros::tests::ets_setup_and_helper_macros_expand`          | Invalid syntax, non-inline module declarations, invalid `#[ets_setup]` signatures, and unrecognized `#[ets_profile]` arguments produce `compile_error!` tokens pointing to the offending code; FR-7 holds iff this condition holds |
 | VC-8.1    | FR-8        | `libtest` | `control_rs_macros::tests::duplicate_const_names_in_separate_suites_compile`                                                                                   | Separate `#[ets_suite]` modules with identical constant identifiers compile with distinct descriptors and no symbol collision; FR-8 holds iff this condition holds                                                                 |

@@ -1,4 +1,4 @@
-# ADR-0002: Single-Job Executive for ETS and HIL
+# ADR-0004: Single-Job Executive for ETS and HIL
 
 ![Date Badge](https://img.shields.io/badge/Date-October_31,_2026-blue)
 ![Status Badge](https://img.shields.io/badge/ADR%20Status-Proposed-orange)

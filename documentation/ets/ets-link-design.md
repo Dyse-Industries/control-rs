@@ -9,7 +9,7 @@
 
 ### 1. Introduction
 
-The Embedded Test Server (ETS) exchanges Postcard-encoded `Command` and `Telemetry` messages with the host over a single message link (ADR-0002). This design specifies the whole-message wire protocol (command and telemetry schema, protocol versioning, payload encoding, setting exchange and fault reporting), the transport link seam and the reference links.
+The Embedded Test Server (ETS) exchanges Postcard-encoded `Command` and `Telemetry` messages with the host over a single message link (ADR-0004). This design specifies the whole-message wire protocol (command and telemetry schema, protocol versioning, payload encoding, setting exchange and fault reporting), the transport link seam and the reference links.
 
 When the transport seam carries typed messages, every board implementation repeats the same sequence: read bytes, reassemble the frame, decode and the reverse on send. Moving the seam to whole encoded messages keeps the server free of transport framing: the server encodes, decodes and applies send policy; a `Link` delimits, verifies and moves one complete message per call using the framing native to its transport. The server contains no framing code.
 

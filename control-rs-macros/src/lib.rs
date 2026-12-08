@@ -10,10 +10,6 @@
 //!
 //! Firmware usage: `examples/qemu` and `examples/teensy4` in the repository.
 
-#![allow(unused_extern_crates)]
-
-extern crate proc_macro;
-
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Item, ItemConst, ItemFn, ItemMod, ItemStatic, parse_quote};
@@ -420,18 +416,21 @@ fn ets_entrypoint_impl(
         #[cfg_attr(target_arch = "arm", ::cortex_m_rt::entry)]
         #[cfg_attr(any(target_arch = "riscv32", target_arch = "riscv64"), ::riscv_rt::entry)]
         fn main() -> ! {
+            // SAFETY: Linker script exports `__ets_test_suites_start` as the start symbol of `.ets_test_suites`.
             let start = unsafe {
                 &__ets_test_suites_start as *const u8 as *const &::control_rs_ets::SuiteDescriptor
             };
+            // SAFETY: Linker script exports `__ets_test_suites_end` as the end symbol of `.ets_test_suites`.
             let end = unsafe {
                 &__ets_test_suites_end as *const u8 as *const &::control_rs_ets::SuiteDescriptor
             };
 
+            // SAFETY: `[start, end)` bounds valid `SuiteDescriptor` pointers retained by `.ets_test_suites`.
             let suites = unsafe { ::control_rs_ets::util::get_suites(start, end) };
 
             let context = #setup_name();
             let mut server = ::control_rs_ets::Server::new(context, suites);
-            ETS_SERVER.store(&mut server as *mut _, ::core::sync::atomic::Ordering::Release);
+            ETS_SERVER.store(::core::ptr::addr_of_mut!(server), ::core::sync::atomic::Ordering::Release);
 
             let _ = server.run();
             server.exit();
@@ -463,22 +462,22 @@ fn ets_panic_impl() -> proc_macro2::TokenStream {
             let file = info.location().map_or("unknown", |l| l.file());
             let line = info.location().map_or(0, |l| l.line());
 
-            let server_ptr = ETS_SERVER.load(::core::sync::atomic::Ordering::Acquire);
-            unsafe {
-                if !server_ptr.is_null() {
-                    let server = &mut *server_ptr;
-                    let comms_ok = true;
-                    ::control_rs_ets::util::handle_failure(
-                        &mut server.context,
-                        msg,
-                        file,
-                        line,
-                        comms_ok,
-                    );
-                } else {
-                    loop {
-                        ::core::hint::spin_loop();
-                    }
+            let server_ptr = ETS_SERVER.swap(::core::ptr::null_mut(), ::core::sync::atomic::Ordering::AcqRel);
+            if !server_ptr.is_null() {
+                // SAFETY: `swap` guarantees exclusive single-entry access to the diverging panic path,
+                // and `main` never resumes after entering the panic handler.
+                let server = unsafe { &mut *server_ptr };
+                let comms_ok = true;
+                ::control_rs_ets::util::handle_failure(
+                    &mut server.context,
+                    msg,
+                    file,
+                    line,
+                    comms_ok,
+                );
+            } else {
+                loop {
+                    ::core::hint::spin_loop();
                 }
             }
         }
@@ -511,8 +510,10 @@ fn ets_exception_impl() -> proc_macro2::TokenStream {
             };
             let msg = ::core::str::from_utf8(&msg_buf[..pos]).unwrap_or("exception occurred");
 
-            let server_ptr = ETS_SERVER.load(::core::sync::atomic::Ordering::Acquire);
+            let server_ptr = ETS_SERVER.swap(::core::ptr::null_mut(), ::core::sync::atomic::Ordering::AcqRel);
             if !server_ptr.is_null() {
+                // SAFETY: `swap` guarantees exclusive single-entry access to the diverging exception path,
+                // and `main` never resumes after entering the fault handler.
                 let server = unsafe { &mut *server_ptr };
                 let comms_ok = true;
                 ::control_rs_ets::util::handle_exception(
@@ -545,8 +546,10 @@ fn ets_exception_impl() -> proc_macro2::TokenStream {
             };
             let msg = ::core::str::from_utf8(&msg_buf[..pos]).unwrap_or("exception occurred");
 
-            let server_ptr = ETS_SERVER.load(::core::sync::atomic::Ordering::Acquire);
+            let server_ptr = ETS_SERVER.swap(::core::ptr::null_mut(), ::core::sync::atomic::Ordering::AcqRel);
             if !server_ptr.is_null() {
+                // SAFETY: `swap` guarantees exclusive single-entry access to the diverging exception path,
+                // and `main` never resumes after entering the trap handler.
                 let server = unsafe { &mut *server_ptr };
                 let comms_ok = true;
                 ::control_rs_ets::util::handle_exception(
@@ -565,7 +568,6 @@ fn ets_exception_impl() -> proc_macro2::TokenStream {
 
 /// Helper macro to define the target ETS trap/exception handlers.
 #[proc_macro]
-#[allow(clippy::too_many_lines)]
 pub fn ets_exception(input: TokenStream) -> TokenStream {
     let _ = input;
     TokenStream::from(ets_exception_impl())
@@ -898,15 +900,24 @@ mod tests {
         assert!(setup_text.contains("ets_panic"));
 
         let entry = ets_entrypoint_impl(quote::quote!(setup));
-        assert!(entry.to_string().contains("fn main"));
+        let entry_text = entry.to_string();
+        assert!(entry_text.contains("fn main"));
+        assert!(entry_text.contains("addr_of_mut"));
         assert!(
             ets_entrypoint_impl(quote::quote!(123))
                 .to_string()
                 .contains("expected identifier")
         );
 
-        assert!(ets_panic_impl().to_string().contains("panic_handler"));
-        assert!(ets_exception_impl().to_string().contains("HardFault"));
+        let panic_text = ets_panic_impl().to_string();
+        assert!(panic_text.contains("panic_handler"));
+        assert!(panic_text.contains("ETS_SERVER . swap"));
+        assert!(!panic_text.contains("ETS_SERVER . load"));
+
+        let exc_text = ets_exception_impl().to_string();
+        assert!(exc_text.contains("HardFault"));
+        assert!(exc_text.contains("ETS_SERVER . swap"));
+        assert!(!exc_text.contains("ETS_SERVER . load"));
         assert!(
             ets_setup_impl(quote::quote! { 0 })
                 .to_string()
