@@ -66,7 +66,7 @@ macro_rules! orient1 {
     }};
 }
 
-/// Invokes `$call` with `$sa`/`$sb` bound to correctly shaped operands.
+/// Invokes `$call` with `$sa`/`$sb` bound to validly shaped operands.
 macro_rules! with_rank_stores {
     ($trans:expr, $a:expr, $b:expr, |$sa:ident, $sb:ident| $call:expr) => {
         if $trans == Trans::NoTrans {

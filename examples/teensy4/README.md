@@ -43,7 +43,7 @@ For flashing the binary to the Teensy, install the `teensy_loader_cli` utility:
 sudo apt-get install teensy-loader-cli
 ```
 
-Alternatively, you can use the official graphical Teensy Loader GUI.
+As an alternative, you can use the official graphical Teensy Loader GUI.
 
 On Linux, install the PJRC udev rules (`/etc/udev/rules.d/00-teensy.rules`):
 
@@ -92,7 +92,7 @@ active and waiting for a connection from the host.
 
 ### Alternative: Run/Flash via Cargo Alias
 
-Alternatively, you can compile, convert and flash the Teensy in one step from
+As an alternative, you can compile, convert and flash the Teensy in one step from
 the workspace root:
 
 ```bash

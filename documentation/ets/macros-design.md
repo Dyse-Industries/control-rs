@@ -347,7 +347,7 @@ with [ets-executive-design.md](ets-executive-design.md) §4.1 and §4.5:
 #### 6.3 Limits
 
 - Proc-macro hygiene against adversarial input. Compile-error tests cover
-  expected misuse, not deliberately hostile token streams.
+  expected misuse, not hostile token streams.
 - Linker behaviour outside LLD and GNU ld. The section and script coordination
   is exercised only with the linkers the matrix uses.
 

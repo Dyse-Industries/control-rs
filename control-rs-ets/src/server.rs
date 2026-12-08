@@ -31,10 +31,10 @@ use crate::{
 
 // --- Static variables ---
 
-/// Global tracker for the currently executing suite ID.
+/// Global tracker for the active suite ID.
 pub static CURRENT_SUITE: TestIndexIndicator = TestIndexIndicator::new();
 
-/// Global tracker for the currently executing test ID.
+/// Global tracker for the active test ID.
 pub static CURRENT_TEST: TestIndexIndicator = TestIndexIndicator::new();
 
 static DIAGNOSTIC_CONSTANTS: [ConstantDescriptor; 0] = [];

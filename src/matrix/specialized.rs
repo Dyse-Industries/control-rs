@@ -13,7 +13,7 @@
     clippy::arbitrary_source_item_ordering,
     clippy::indexing_slicing,
     // `l_ii`/`l_ij`/`u_ii`/`u_ij` below are standard linear-algebra index
-    // notation, not accidentally similar English words.
+    // notation, not coincidental English words.
     clippy::similar_names
 )]
 
@@ -76,7 +76,7 @@ where
     }
 
     /// Wraps `m` without validating the upper-triangular invariant.
-    /// Crate-internal: only for decomposition code that has just produced a
+    /// Crate-internal: only for decomposition code that produced a
     /// provably upper-triangular result (for example, `QrDecomposition`'s `R`
     /// factor), where re-validating via `from_owned`'s `T::epsilon()` scan
     /// would be redundant.
@@ -117,7 +117,7 @@ where
     }
 
     /// Wraps `m` without validating the lower-triangular invariant.
-    /// Crate-internal: only for decomposition code that has just produced a
+    /// Crate-internal: only for decomposition code that produced a
     /// provably lower-triangular result (for example, `CholeskyDecomposition`'s `L`
     /// factor), where re-validating via `from_owned`'s `T::epsilon()` scan
     /// would be redundant.

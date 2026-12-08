@@ -128,7 +128,7 @@ pub struct Polynomial<T, N: Dim, S: DenseStorage<T, R=N, C=Const<1>>> {
 }
 ```
 
-Operations needing a padding-free slice (FFI hand-off, §4.3) additionally
+Operations needing a padding-free slice (FFI hand-off, §4.3) also
 require `S: ContiguousStorage<T>` on their own `impl` block, as `Matrix`
 does. Every owning single-column leaf satisfies both, so the split costs
 nothing here; it keeps the two documents' storage story identical.
@@ -283,7 +283,7 @@ provides two interfaces:
    The returned capacity `N + M - 1` is an exact bound, not an
    approximation: ascending-power zero-padding (§4.2) guarantees any
    coefficient above the true product degree evaluates to `T::zero()`
-   rather than a silently wrong value. The return type does not name
+   rather than a wrong value. The return type does not name
    `ArrayStorage<T, Out, 1>`: that leaf takes bare `const usize` capacities,
    not a `Dim` associated type (`storage-design.md` FR-1, C-4). The
    `ArrayPolynomial<T, const N>` convenience impl builds the owning result
@@ -665,7 +665,7 @@ stagnation for degenerate matrices. A closed-form quadratic solver:
   never produced (FR-7).
 - **Unreported Truncation**: `mul_poly_with` discards the `Convolution`
   capacity error, so an output capacity `P` below `N + M - 1` truncates the
-  product silently (§4.8.3).
+  product without error (§4.8.3).
 - **Full Aberth–Ehrlich Correction**: adding the Aberth correction term to the
   shipped Durand–Kerner sweep would raise the simple-root convergence rate from
   quadratic to cubic at the same bounded cost (§5.1); not scheduled.
