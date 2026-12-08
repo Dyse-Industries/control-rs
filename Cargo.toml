@@ -85,7 +85,7 @@ std = []
 
 [dev-dependencies]
 proptest = "1"
-criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 control-rs-ets = { path = "control-rs-ets" }
 postcard = { version = "1.0", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
