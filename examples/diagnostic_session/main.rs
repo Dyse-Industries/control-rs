@@ -624,10 +624,10 @@ fn run_auto(args: &AutoArgs) -> SessionResult<()> {
         artifact.sweep.discovery_elapsed_ns
     );
     if stale_sha {
-        return Err(format!(
-            "bad sha: '{}' was refreshed; ensure current firmware is flashed and commit it",
+        println!(
+            "Refreshed '{}'; commit the updated artifact.",
             args.artifact.display()
-        ));
+        );
     }
     Ok(())
 }
