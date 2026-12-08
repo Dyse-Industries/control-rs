@@ -27,7 +27,6 @@ Boldo
 Brocanelli
 Brunovsky
 Butterworth
-Chao
 CLIs
 CMake
 COBS's
@@ -131,9 +130,9 @@ IDEs
 IRQ
 ISR
 Igual
-Inspectable
 Implementor
 Inlining
+Inspectable
 Insta
 Interp
 Ioannidis
@@ -294,9 +293,9 @@ Wiels
 Wittenmark
 Wray
 Wycheproof
+Xtensa
 YAML
 Yeo
-Xtensa
 Yiu
 Zarantonello
 Zaytseva
