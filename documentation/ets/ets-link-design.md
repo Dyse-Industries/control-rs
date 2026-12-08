@@ -140,7 +140,7 @@ Partial transfers are standard: `read` returns available bytes up to the buffer 
 - **Sync Header**: 2 bytes (`0xAA 0x55`).
 - **Payload Length**: 2 bytes big-endian, bounded to 512 bytes (C-2).
 - **Payload Data**: A Postcard-encoded `Command` or `Telemetry` buffer (postcard, 2026).
-- **Integrity Check**: 2-byte CRC-16 (`CRC_16_IBM_SDLC`) computed over the payload (crc, 2026).
+- **Integrity Check**: 2-byte CRC-16 (`CRC_16_IBM_SDLC`) computed over the payload (`crc`, 2026).
 - **Overhead**: Exactly 6 bytes per message (NFR-1).
 
 `StreamLink` owns a 518-byte reassembly buffer and a read cursor that retains unconsumed bytes across non-blocking reads. If a single read yields the tail of one message and the start of another, neither is lost (FR-5). postcard-rpc applies this same remainder retention in its byte-stream transports (postcard-rpc, 2026c). On transmission, the link writes through `ByteStream::write`, buffering unwritten tails across invocations and reporting busy (`Ok(false)`) until the tail clears. This link serves UART, USB CDC-ACM, semihosting and debug probes.

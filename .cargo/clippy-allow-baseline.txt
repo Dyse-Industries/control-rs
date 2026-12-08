@@ -8,7 +8,7 @@ control-rs-ets/src/server.rs clippy::type_complexity 3
 control-rs-ets/src/settings.rs clippy::arbitrary_source_item_ordering 1
 control-rs-ets/src/util.rs clippy::too_many_arguments 1
 control-rs-ets/src/util.rs clippy::type_complexity 2
-control-rs-macros/src/lib.rs clippy::too_many_lines 2
+control-rs-macros/src/lib.rs clippy::too_many_lines 1
 control-rs-macros/src/lib.rs clippy::type_complexity 1
 src/math/dsp.rs clippy::indexing_slicing 1
 src/math/fixed_num.rs clippy::arbitrary_source_item_ordering 1

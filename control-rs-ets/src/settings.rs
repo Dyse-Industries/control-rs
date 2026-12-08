@@ -318,39 +318,31 @@ impl<T: Copy> TripleBuffer<T> {
         #[cfg(target_has_atomic = "8")]
         {
             let mut cur = self.state.load(Ordering::Acquire);
-            let write_idx = loop {
-                if (cur & WRITER_LOCK) != 0 {
-                    core::hint::spin_loop();
-                    cur = self.state.load(Ordering::Acquire);
-                    continue;
-                }
-                let next = cur | WRITER_LOCK;
-                match self.state.compare_exchange_weak(
-                    cur,
-                    next,
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                ) {
-                    Ok(_) => {
-                        let r = cur & 0b11;
-                        let b = (cur >> 2) & 0b11;
-                        cur = next;
-                        break usize::from(
-                            3_u8.saturating_sub(r).saturating_sub(b),
-                        );
-                    }
-                    Err(actual) => cur = actual,
-                }
-            };
+            while (cur & WRITER_LOCK) != 0
+                || self
+                    .state
+                    .compare_exchange_weak(
+                        cur,
+                        cur | WRITER_LOCK,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_err()
+            {
+                core::hint::spin_loop();
+                cur = self.state.load(Ordering::Acquire);
+            }
+            cur |= WRITER_LOCK;
+            let write_idx = usize::from(
+                3_u8.saturating_sub(cur & 0b11)
+                    .saturating_sub((cur >> 2) & 0b11),
+            );
             if let Some(cell) = self.buffers.get(write_idx) {
                 // SAFETY: `WRITER_LOCK` serializes writers and `write_idx` is disjoint until swapped.
-                unsafe {
-                    *cell.get() = value;
-                }
+                unsafe { *cell.get() = value };
             }
             loop {
-                let r = cur & 0b11;
-                let b = (cur >> 2) & 0b11;
+                let (r, b) = (cur & 0b11, (cur >> 2) & 0b11);
                 let w = 3_u8.saturating_sub(r).saturating_sub(b);
                 let next = r | (w << 2) | DIRTY_BIT | (cur & READER_LOCK);
                 match self.state.compare_exchange_weak(
@@ -368,17 +360,13 @@ impl<T: Copy> TripleBuffer<T> {
         {
             cortex_m::interrupt::free(|_| {
                 // SAFETY: Interrupts are disabled for this single-core critical section.
-                unsafe {
-                    *self.value.get() = value;
-                }
+                unsafe { *self.value.get() = value };
             });
         }
         #[cfg(all(not(target_has_atomic = "8"), not(target_arch = "arm")))]
         {
             // SAFETY: Single-slot fallback on non-atomic targets updates the cell directly.
-            unsafe {
-                *self.value.get() = value;
-            }
+            unsafe { *self.value.get() = value };
         }
     }
 }

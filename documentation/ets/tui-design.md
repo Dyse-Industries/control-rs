@@ -72,7 +72,7 @@ interferes with target execution or a running task.
 - **NFR-3 — Non-Intrusive Polling**: The communication driver must poll
   telemetry buffers asynchronously without halting the target CPU.
 - **NFR-4 — Simulation Isolation**: TUI rendering freezes, terminal resize
-  events, or user input stalls must never backpressure or introduce execution
+  events, or user input stalls must never block or introduce execution
   jitter into target control or host plant simulation loops.
 
 #### 2.3 Constraints
@@ -191,8 +191,8 @@ The TUI consumes its updates only:
   unresponsive runs. After a recovery the local request queue is cleared and the
   tree is re-rendered from the re-issued discovery response, without tearing
   down terminal state.
-* `Stop` and mid-run `SetSetting` requests go through the shared `RunControl`,
-  so they reach a running task without waiting for the worker.
+* `Stop` and mid-run `SetSetting` requests go through the shared `RunControl`
+  and reach a running task without waiting for the worker.
 
 The TUI holds no framing constants, no CRC parameters and no serial
 configuration beyond the link options it forwards to `control-rs-ets-host`.
@@ -300,7 +300,7 @@ No frame-rate bound is asserted. See §6.3.
 - Terminal emulator compatibility. `crossterm` is cross-platform
   (crossterm, 2026), but only the emulators developers happen to use are
   exercised.
-- Behaviour at large suite counts. No bound is stated on how many cases
+- Behaviour at large suite counts. No bound is stated on the case count
   the tree can render before layout or scrolling degrades.
 - Accessibility. Screen-reader behaviour of a full-screen TUI is not
   considered.

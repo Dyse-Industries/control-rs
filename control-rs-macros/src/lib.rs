@@ -468,13 +468,16 @@ fn ets_panic_impl() -> proc_macro2::TokenStream {
                 // and `main` never resumes after entering the panic handler.
                 let server = unsafe { &mut *server_ptr };
                 let comms_ok = true;
-                ::control_rs_ets::util::handle_failure(
-                    &mut server.context,
-                    msg,
-                    file,
-                    line,
-                    comms_ok,
-                );
+                // SAFETY: Single-entry diverging panic handler holds exclusive `&mut server.context`.
+                unsafe {
+                    ::control_rs_ets::util::handle_failure(
+                        &mut server.context,
+                        msg,
+                        file,
+                        line,
+                        comms_ok,
+                    );
+                }
             } else {
                 loop {
                     ::core::hint::spin_loop();
@@ -516,11 +519,14 @@ fn ets_exception_impl() -> proc_macro2::TokenStream {
                 // and `main` never resumes after entering the fault handler.
                 let server = unsafe { &mut *server_ptr };
                 let comms_ok = true;
-                ::control_rs_ets::util::handle_exception(
-                    &mut server.context,
-                    msg,
-                    comms_ok,
-                );
+                // SAFETY: Single-entry diverging exception handler holds exclusive `&mut server.context`.
+                unsafe {
+                    ::control_rs_ets::util::handle_exception(
+                        &mut server.context,
+                        msg,
+                        comms_ok,
+                    );
+                }
             } else {
                 loop {
                     ::core::hint::spin_loop();
@@ -552,11 +558,14 @@ fn ets_exception_impl() -> proc_macro2::TokenStream {
                 // and `main` never resumes after entering the trap handler.
                 let server = unsafe { &mut *server_ptr };
                 let comms_ok = true;
-                ::control_rs_ets::util::handle_exception(
-                    &mut server.context,
-                    msg,
-                    comms_ok,
-                );
+                // SAFETY: Single-entry diverging exception handler holds exclusive `&mut server.context`.
+                unsafe {
+                    ::control_rs_ets::util::handle_exception(
+                        &mut server.context,
+                        msg,
+                        comms_ok,
+                    );
+                }
             } else {
                 loop {
                     ::core::hint::spin_loop();

@@ -333,7 +333,7 @@ The communication layer follows Wire Rev 2 as defined in `host-comm-design.md`:
 | Payload        | variable | Postcard-encoded message ($\le 512$ B)|
 | Checksum       | 2 B      | Big-endian CRC-16 (`CRC_16_IBM_SDLC`) |
 
-`postcard` is utilized for binary serialization [1]. Framing delimitation relies
+`postcard` is used for binary serialization [1]. Framing delimitation relies
 on the length prefix and sync header rather than byte stuffing to minimize
 target overhead.
 
@@ -423,7 +423,7 @@ stateDiagram-v2
 ```
 
 1. **Attribution**: The active test case or task is marked as failed with the
-   captured panic message and backtrace.
+   captured panic message and stack trace.
 2. **Drain & Reset**: Host transmits `Command::TryReset`, pauses 50 ms to allow
    the UART/USB FIFO to drain, and resets the target transport.
 3. **Reconnection & Discovery**: Host waits 1.0 s for target boot, verifies
