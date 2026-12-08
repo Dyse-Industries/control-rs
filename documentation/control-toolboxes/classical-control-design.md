@@ -49,7 +49,7 @@ Primary usage scenarios:
 - **Fixed-point deployment**: A user quantizes a floating-point section
   design to `Fixed<Repr, SHIFT>` and runs it on an FPU-less core, or swaps
   section coefficients from a gain schedule between samples. Failure is a
-  coefficient silently clipped at quantization, a panic or wrap on
+  coefficient clipped without error at quantization, a panic or wrap on
   overflow, or an output outside the stated deviation from the
   floating-point realization.
 
@@ -469,7 +469,7 @@ dB.
 #### 4.7 Step-Response Metrics
 
 `step_info` reads caller time and response arrays and keeps no state, so it
-applies equally to simulated and on-target logs. It takes $y_{final}$ from
+applies to both simulated and on-target logs. It takes $y_{final}$ from
 the options or the last sample, normalizes
 $y_{norm} = (y - y_{init})/ (y_{final} - y_{init})$ and computes each metric
 by its own scan, following MATLAB `stepinfo` [10]. Rise time runs from the
@@ -722,13 +722,13 @@ The enum has a hand-written `Display`, `impl core::error::Error` and
 | Alternative                                                    | Rejected Because                                                                                                                                                                                                                                                                 | Reference            |
 |:---------------------------------------------------------------|:---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|:---------------------|
 | Automatic gain selection for the root locus                    | Needs heuristics over locus features and a variable-length output, which conflicts with NFR-2. Callers supply the gain set.                                                                                                                                                      | [1]                  |
-| Equally spaced locus pole map by arc-length gain selection     | Each gain step depends on the previous roots, so the step count is data dependent (NFR-3). Planned as a host-only wrapper outside this module that calls `root_locus` on refined gain sets (§8).                                                                                 | [3]                  |
+| Evenly spaced locus pole map by arc-length gain selection     | Each gain step depends on the previous roots, so the step count is data dependent (NFR-3). Planned as a host-only wrapper outside this module that calls `root_locus` on refined gain sets (§8).                                                                                 | [3]                  |
 | Continuation tracing of locus branches                         | Integrates a differential equation per branch; step count is data-dependent, which conflicts with NFR-3.                                                                                                                                                                         | [3]                  |
 | Polynomial (exact) margin computation                          | Needs polynomial root finding per call, and python-control falls back from it when it is inaccurate in discrete time. Bisection on $L$ reaches a stated bound at fixed cost (NFR-3).                                                                                             | [8]                  |
 | Linear interpolation of crossings only                         | Accuracy is tied to sweep density; bisection on $L$ costs $B$ extra evaluations per crossing and removes that dependence.                                                                                                                                                        | [8]                  |
 | Distinct compensator type                                      | Compensators are ordinary `TransferFunction` values in the reference toolbox; a separate type duplicates composition (C-1).                                                                                                                                                      | [11]                 |
 | One section structure for all types                            | DF2T halves the state but needs wide state range in fixed point, and DF1 is the robust fixed-point and retuning structure; offering both behind `Section` costs one extra type.                                                                                                  | [17], [19], [20]     |
-| Saturate out-of-range coefficients at quantization             | Silently changes the pole and zero locations; an error makes the caller pick a wider integer part.                                                                                                                                                                               | [18]                 |
+| Saturate out-of-range coefficients at quantization             | Changes the pole and zero locations without error; an error makes the caller pick a wider integer part.                                                                                                                                                                               | [18]                 |
 | Per-term multiply-add (`Scalar::mul_add`)                      | Rounds each term, up to five times per `Fixed` section output, where a wide accumulator narrows once as the CMSIS DF1 kernels do.                                                                                                                                                | [18]                 |
 | Fused `libm` multiply-add as the float default                 | Software fusion is slower than an unfused multiply and add on most targets; fusion is faster only with an `fma` instruction, so it belongs to an accelerated type (C-8).                                                                                                         | [28]                 |
 | Interpolate `DirectForm2T` coefficients in a schedule          | The convexity argument for frozen-value stability holds for the section stability triangle only.                                                                                                                                                                                 | [23]                 |
@@ -922,7 +922,7 @@ target (C-6).
   sections are not in the evidence base.
 - **Fast scheduling (FR-18, FR-20).** Frozen-value stability of every
   interpolated section does not imply stability when the scheduling
-  variable changes quickly; the evidence base has no rate bound for
+  variable changes fast; the evidence base has no rate bound for
   time-varying sections.
 - **Accumulator headroom (C-8).** `Fixed<i32, _>` accumulators have one
   guard bit, as the CMSIS Q31 kernels do [18]; two extreme products
@@ -953,7 +953,7 @@ target (C-6).
   VC-2.6). Open: the gate threshold $\sqrt{\epsilon}$ and the series length
   are engineering choices not in the evidence base; the sweep in VC-2.6 bounds
   the indeterminate rate at 2 %.
-- **Equally spaced locus (FR-1).** An even pole map needs adaptive gain
+- **Evenly spaced locus (FR-1).** An even pole map needs adaptive gain
   steps, which are data dependent and conflict with NFR-3. Plan: a host-only
   wrapper that refines the gain set from the previous rows' root spacing and
   calls `root_locus`, tracked after phase 5.

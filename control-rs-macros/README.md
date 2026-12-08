@@ -74,7 +74,7 @@ cargo check --package control-rs-macros
 ### End-To-End Workspace Check
 
 Run `cargo check` on the root workspace with `ets` feature enabled to check that
-macro output compiles correctly under both target and host targets:
+macro output compiles under both target and host targets:
 
 ```bash
 cargo check --workspace --all-targets --all-features
@@ -161,5 +161,5 @@ To verify that the address pointers stored inside `.ets_test_suites` are valid:
    ```text
    000105c4 r control_rs_qemu_arm::qemu_math_suite::SUITE_DESCRIPTOR::h5aa33b1373e62446
    ```
-   This confirms the `.ets_test_suites` pointer is valid and correctly
+   This confirms the `.ets_test_suites` pointer is valid and
    references the generated suite descriptor.

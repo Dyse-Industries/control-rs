@@ -128,11 +128,11 @@ Host-executable demonstration examples live under `examples/`:
 ## QA / Testing
 
 To ensure that the target-side abstractions, serialization and compilation
-build correctly, execute the following commands:
+build, execute the following commands:
 
 ### Target Compilation Check
 
-Verify that the crate compiles successfully for the thumbv7em target
+Verify that the crate compiles for the thumbv7em target
 architecture (configured in `Cargo.toml` / QEMU profile):
 
 ```bash
@@ -141,7 +141,7 @@ cargo check --package control-rs-ets --target thumbv7em-none-eabihf
 
 ### Workspace Unit Tests
 
-Ensure ETS serialization/deserialization logic behaves correctly under host-side
+Ensure ETS serialization/deserialization logic behaves as expected under host-side
 unit testing:
 
 ```bash

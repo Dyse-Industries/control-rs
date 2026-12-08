@@ -716,7 +716,7 @@ after the host sends `Command::TryReset`; on Cortex-M it is
   `CPUProfiler::has_clock()`
   informs the caller that cycle clock profiling is unavailable on ARMv6-M.
 * **Stack Bounds Calculation**: Determining the absolute bottom of the stack
-  safely requires linker script symbols or target-specific runtime boundaries.
+  requires linker script symbols or target-specific runtime boundaries.
   Board-level implementations must standardize linker symbol exports to prevent
   boundary miscalculation.
 * **Host Profiler (`HostProfiler`) vs. `MockProfiler`**: `MockProfiler` provides

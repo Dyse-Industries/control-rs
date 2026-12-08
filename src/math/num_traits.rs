@@ -22,7 +22,7 @@
 //!   division and machine epsilon live.
 //! - `Scalar`: The unified target for control-loop arithmetic
 //!   (`Zero + One + Sub + Mul`), implemented by every integer and float
-//!   primitive, deliberately excluding `Div` (integer division is not total).
+//!   primitive, excluding `Div` (integer division is not total).
 //! - `MulAcc`: Multiply accumulate chains that narrow once, separate from
 //!   `Scalar` so external `Scalar` implementors do not break.
 //!
@@ -131,7 +131,7 @@ pub trait Conjugate: Sized {
 /// Granted where the domain is closed under negation (signed integers,
 /// floats, `Complex<T>`), so `a - b` cannot underflow for ordinary values.
 /// Unsigned primitives never implement it: their subtraction underflows
-/// whenever `a < b`, not just at the representation edge. Signed integers
+/// whenever `a < b`, not at the representation edge alone. Signed integers
 /// do implement it, but still overflow at the representation limits
 /// (for example, `i32::MIN - 1`, a debug panic / release wrap); the marker
 /// guarantees underflow-free semantics away from those limits, not full
@@ -504,7 +504,7 @@ pub trait Float:
 /// `saturating_mul`, so integers and fixed-point values clamp at `MIN`/`MAX`
 /// and floats keep IEEE-754 semantics (`±inf`, `NaN`). Nothing panics or wraps.
 ///
-/// Deliberately excludes `Div`: the `/` operator is not total on integers
+/// Excludes `Div`: the `/` operator is not total on integers
 /// (`/0` panics, `i32::MIN / -1` overflows). Kernels that divide bound
 /// `T: Scalar + SaturatingDiv`, which is total on every implementor.
 ///

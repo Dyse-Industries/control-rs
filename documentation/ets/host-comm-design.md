@@ -338,7 +338,7 @@ The target transmits `Telemetry::TargetInfo` carrying `protocol_version`,
 `board_id`, `core_clock_hz`, and `fpu_flags` (from `BoardInfo`,
 [ets-executive-design.md](ets-executive-design.md) §4.6) as the first frame of
 discovery. A host consumer that receives a `protocol_version` value other than
-its own compiled `PROTOCOL_VERSION` constant terminates the session immediately
+its own compiled `PROTOCOL_VERSION` constant terminates the session
 and reports the mismatch without attempting to decode further frames.
 
 - Variants are appended, never inserted or reordered.
@@ -463,7 +463,7 @@ host-side counterparts of the framing API over any bidirectional byte stream
 - **Session Handshake & Target Metadata (`Telemetry::TargetInfo`)**: A host
   session initiates discovery by sending `Command::ListSuites` and inspecting
   the leading `Telemetry::TargetInfo` frame. It verifies
-  `protocol_version == PROTOCOL_VERSION` (aborting the session immediately on
+  `protocol_version == PROTOCOL_VERSION` (aborting the session on
   mismatch, FR-3) and records `board_id`, `core_clock_hz`, and `fpu_flags`
   (FR-4) to interpret target cycle counts and hardware capabilities.
 
@@ -592,7 +592,7 @@ zero dynamic heap allocation.*
   raw
   log text contains `0xAA 0x55`, CRC-16 failure causes `0xAA` to be forwarded as
   log text while the reader rescans from `0x55`, guaranteeing that no log
-  characters are dropped and telemetry decoding recovers immediately.
+  characters are dropped and telemetry decoding recovers.
 
 ---
 

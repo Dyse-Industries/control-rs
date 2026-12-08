@@ -21,7 +21,7 @@
     clippy::arbitrary_source_item_ordering,
     clippy::indexing_slicing,
     // `l_ik`/`l_jk`/`u_ii`/`d_j` etc. below are standard linear-algebra
-    // index notation, not accidentally similar English words.
+    // index notation, not coincidental English words.
     clippy::similar_names,
     // Every loop below indexes both a local scratch array (`y`, `col`) and
     // `self.data.storage` by the same loop variable in the same body, so

@@ -559,7 +559,7 @@ is made independently by `transfer-function-design.md` §5 for
 - **ZOH Workspace Multiplier**: scaling-and-squaring at a competitive Padé
   degree requires on the order of six additional $(N_x+N_u)$-square temporaries
   beyond $M$ itself. A 24-state, 8-input system needs
-  roughly $7 \times 32 \times 32 \times 4\ \text{bytes} \approx 28\ \text{KB}$
+  about $7 \times 32 \times 32 \times 4\ \text{bytes} \approx 28\ \text{KB}$
   of `f32` transient workspace (Higham, 2005).
 - **Interconnection Depth**: series/parallel/feedback each produce
   an $N_{x1}+N_{x2}$-state result. Stack workspace for the combined $A$ matrix
@@ -584,7 +584,7 @@ is made independently by `transfer-function-design.md` §5 for
   high state dimensions. The solve-over-inversion preference (§4.4, §4.7, §4.9)
   is fully resolved by reference-implementation precedent.
 - **Sparse and Structured Storage Optimization**: A structurally zero $D$ matrix
-  is a common, compile-time-knowable, immediately resolvable win. A sparse or
+  is a common, compile-time-knowable, direct win. A sparse or
   companion-form $A$ is a different question and stays deferred.
 - **Analytic Scalar Bounds**: §4.8/§4.9's transcendental sites (matrix
   exponential scaling, Tustin pre-warping) bind `T: Scalar + SaturatingDiv` with

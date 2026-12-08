@@ -880,7 +880,7 @@ working matrix in half precision but state-of-the-art mixed half/single LU
 still requires single-precision resident storage for data-movement reasons (
 Lopez and Mary, 2023). Dongarra et al. (2025) tie mixed-precision algorithms
 and floating-point emulation to Tensor Core evolution on GPUs. MAGMA exposes
-roughly 750 routines across four precisions on diverse GPU vendors (
+about 750 routines across four precisions on diverse GPU vendors (
 Abdelfattah et al., 2024). Embedded TinyML accelerators such as RedMulE target
 mixed-precision GEMM on RISC-V SoCs (Tortorella et al., 2023). RISC-V vector
 GEMM micro-kernel generators (Igual et al., 2023) and OpenBLAS productization
@@ -1054,8 +1054,8 @@ $MAX\_NNZ \cdot (\mathrm{size\_of}(T) + \mathrm{size\_of}(\mathrm{usize})) + \ma
 - **Reverse direction is untraited**: the four dense
   projections are inherent constructors. If a consumer later needs to be
   generic over "any structured leaf projected from dense", the associated-
-  `Part` trait in §5 is the form to adopt; a band leaf (§4.8) would be the
-  likely trigger, taking `KL`/`KU` as its part.
+  `Part` trait in §5 is the form to adopt; a band leaf (§4.8) would be a
+  candidate trigger, taking `KL`/`KU` as its part.
 - **`uplo` disagreement is unchecked**: `from_dense_triangle` reads the triangle
   the caller names. A caller naming `UpLo::Upper` on a matrix populated below
   the diagonal gets a well-formed packed value holding that operand's upper

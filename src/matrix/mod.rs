@@ -10,7 +10,7 @@
 //! array, borrowed view). Arithmetic operators and decompositions read
 //! elements through [`DenseStorage::get_unchecked`]/[`DenseStorageMut::get_unchecked_mut`]
 //! rather than assuming a fixed physical layout, so mixed-layout operands
-//! (for example, one side a [`Matrix::transpose_view`]) are handled correctly with
+//! (for example, one side a [`Matrix::transpose_view`]) are handled with
 //! no special-casing.
 //!
 //! Dimension mismatches fail at compile time:
@@ -685,7 +685,7 @@ where
 
 /// Matrix-matrix multiplication (`(M x N) * (N x P) -> (M x P)`), dimension
 /// checked at compile time. Covers matrix-vector multiplication as the
-/// `P == 1` case: no separate impl is needed since a vector is just a
+/// `P == 1` case: no separate impl is needed since a vector is a
 /// `Matrix<T, N, 1, _>`.
 impl<'b, T, const M: usize, const N: usize, const P: usize, S, S2>
     Mul<&'b Matrix<T, Const<N>, Const<P>, S2>>

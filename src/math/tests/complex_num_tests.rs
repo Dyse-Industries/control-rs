@@ -136,7 +136,7 @@ pub mod complex_num_test_suite {
     #[test]
     /// Verifies square root calculations for complex edge cases (for example, zero, negative real parts).
     fn test_complex_square_root_edge_cases() {
-        // Covers self.is_zero() early return
+        // Covers self.is_zero() zero return
         let z = Complex::<f64>::zero();
         assert_eq!(z.sqrt(), Complex::zero());
 
@@ -359,9 +359,9 @@ pub mod complex_num_test_suite {
     }
 
     #[test]
-    /// Verifies complex square root calculation handles the branch cut correctly.
+    /// Verifies complex square root calculation handles the branch cut.
     fn test_complex_square_root_branch_cut() {
-        // sqrt(-4) should be 2i, correctly handling the sign of 0.0
+        // sqrt(-4) should be 2i, handling the sign of 0.0
         let z = Complex64::new(-4.0, 0.0);
         let result = z.sqrt();
         assert_almost_eq!(result.re, 0.0);

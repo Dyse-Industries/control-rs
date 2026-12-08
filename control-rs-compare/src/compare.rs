@@ -1008,7 +1008,7 @@ fn attr_to_f64(attr: &AttrValue) -> Option<f64> {
         AttrValue::F64Array(arr) => arr.first().copied(),
         AttrValue::F32Array(arr) => arr.first().map(|&v| f64::from(v)),
         AttrValue::I32(v) => Some(f64::from(*v)),
-        // Parsing the decimal form is the correctly rounded conversion.
+        // Parsing the decimal form is the round-to-nearest conversion.
         AttrValue::I64(v) => v.to_string().parse().ok(),
         AttrValue::U32(v) => Some(f64::from(*v)),
         AttrValue::U64(v) => v.to_string().parse().ok(),

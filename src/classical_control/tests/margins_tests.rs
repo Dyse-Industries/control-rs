@@ -240,7 +240,7 @@ fn positive_real_im_crossing_is_not_phase_crossover() {
 
 #[test]
 fn integrator_at_zero_frequency_skips_nan() {
-    // L = 1 / (s (s + 1)): L(j0) is NaN. A linear grid that starts at
+    // `L = 1 / (s (s + 1))`: `L(j0)` is NaN. A linear grid that starts at
     // zero must still recover the finite gain crossover.
     let sys =
         ArrayTransferFunction::<f64, 1, 3>::continuous([1.0], [0.0, 1.0, 1.0]);
