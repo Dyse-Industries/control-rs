@@ -6,7 +6,7 @@
   "panic_captured": true,
   "board_id": 1025,
   "core_clock_hz": 600000000,
-  "discovery_elapsed_ns": 3390000,
+  "discovery_elapsed_ns": 3394833,
   "discovery_record_count": 19,
   "fpu_flags": 3,
   "recurse_samples": [
@@ -118,10 +118,10 @@
   ],
   "spin_unmasked_samples": [
     {
-      "cycles": 5674203,
+      "cycles": 5674170,
       "iters": 2836879,
       "stack_peak": 72,
-      "time_ns": 9457080
+      "time_ns": 9457025
     },
     {
       "cycles": 28370460,
