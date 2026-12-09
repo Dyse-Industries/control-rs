@@ -1,12 +1,12 @@
 {
-  "firmware_sha256": "d6d86ebd0b2b29c3c2124067f70bccc22e079eaec29ce24a3cf2bda5a1c48f4e",
+  "firmware_sha256": "5325640085fd304664f76fd3030f7fdf9b2ef63b541f19a3e728f164d21c913f",
   "host_runner_sha256": "5e1eec216bcbcfff975cb2c6f068f08b0ed9469daa80c4977769b42a5635e377",
   "lockfile_sha256": "389e33495a7bfb14f0f572fb423c9793ef7f72833f57320aed304238bd7fb346",
   "exception_captured": true,
   "panic_captured": true,
   "board_id": 1025,
   "core_clock_hz": 600000000,
-  "discovery_elapsed_ns": 3457167,
+  "discovery_elapsed_ns": 3390000,
   "discovery_record_count": 19,
   "fpu_flags": 3,
   "recurse_samples": [
