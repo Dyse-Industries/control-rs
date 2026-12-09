@@ -50,6 +50,7 @@ post = [
     "mutants-ci-1",
     "mutants-compare",
     "mutants-ets-comms",
+    "mutants-ets-lib",
     "mutants-ets-profiler",
     "mutants-ets-server",
     "mutants-ets-settings",
@@ -153,7 +154,7 @@ description = "Executes host unit and integration test suites"
 [miri]
 mode = "fail"
 command = "cargo +nightly miri"
-args = ["test", "-p", "control-rs", "--lib", "--"]
+args = ["test", "-p", "control-rs", "-p", "control-rs-ets", "--lib", "--"]
 env = { MIRIFLAGS = "-Zmiri-disable-isolation", PROPTEST_DISABLE_FAILURE_PERSISTENCE = "1", PROPTEST_CASES = "8" }
 timeout_secs = 600
 description = "Executes library unit tests under Miri interpreter detecting undefined behavior and memory leaks"
@@ -481,8 +482,8 @@ timeout_secs = 19800
 description = "Mutation testing: every file not claimed by another mutants-* gate"
 
 
-# Workspace tool crates (measured 2026-09-24: ci 489, compare 202, ets-host 288,
-# ets 180, macros 42, tui 113 mutants). `--no-config` drops .cargo/mutants.toml,
+# Workspace tool crates (measured 2026-09-24: ci 489, compare 202,
+# ets 180, macros 42 mutants). `--no-config` drops .cargo/mutants.toml,
 # whose `--lib` test filter and `src/**/tests/**` exclusion apply only to the
 # root package: these crates keep their tests in `tests/` and inline modules.
 # control-rs-verification is an oracle emitter validated by cross-compare and
@@ -544,16 +545,25 @@ description = "Mutation testing: control-rs-compare"
 mode = "fail"
 default = false
 command = "cargo mutants"
-args = ["--json", "--no-config", "--package", "control-rs-ets", "-f", "control-rs-ets/src/comms.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-comms.out", "--", "--lib"]
+args = ["--json", "--no-config", "--package", "control-rs-ets", "--all-features", "-f", "control-rs-ets/src/comms.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-comms.out", "--", "--lib"]
 diff-trigger = ["control-rs-ets/"]
 timeout_secs = 19800
 description = "Mutation testing: control-rs-ets/src/comms.rs"
+
+[mutants-ets-lib]
+mode = "fail"
+default = false
+command = "cargo mutants"
+args = ["--json", "--no-config", "--package", "control-rs-ets", "--all-features", "-f", "control-rs-ets/src/lib.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-lib.out", "--", "--lib"]
+diff-trigger = ["control-rs-ets/"]
+timeout_secs = 19800
+description = "Mutation testing: control-rs-ets/src/lib.rs"
 
 [mutants-ets-profiler]
 mode = "fail"
 default = false
 command = "cargo mutants"
-args = ["--json", "--no-config", "--package", "control-rs-ets", "-f", "control-rs-ets/src/profiler/mod.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-profiler.out", "--", "--lib"]
+args = ["--json", "--no-config", "--package", "control-rs-ets", "--all-features", "-f", "control-rs-ets/src/profiler/mod.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-profiler.out", "--", "--lib"]
 diff-trigger = ["control-rs-ets/"]
 timeout_secs = 19800
 description = "Mutation testing: control-rs-ets/src/profiler/mod.rs"
@@ -571,7 +581,7 @@ description = "Mutation testing: control-rs-ets/src/server.rs"
 mode = "fail"
 default = false
 command = "cargo mutants"
-args = ["--json", "--no-config", "--package", "control-rs-ets", "-f", "control-rs-ets/src/settings.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-settings.out", "--", "--lib"]
+args = ["--json", "--no-config", "--package", "control-rs-ets", "--all-features", "-f", "control-rs-ets/src/settings.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-settings.out", "--", "--lib"]
 diff-trigger = ["control-rs-ets/"]
 timeout_secs = 19800
 description = "Mutation testing: control-rs-ets/src/settings.rs"
@@ -580,7 +590,7 @@ description = "Mutation testing: control-rs-ets/src/settings.rs"
 mode = "fail"
 default = false
 command = "cargo mutants"
-args = ["--json", "--no-config", "--package", "control-rs-ets", "-f", "control-rs-ets/src/util.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-util.out", "--", "--lib"]
+args = ["--json", "--no-config", "--package", "control-rs-ets", "--all-features", "-f", "control-rs-ets/src/util.rs", "--timeout", "5", "--output", "target/ci-artifacts/mutants-ets-util.out", "--", "--lib"]
 diff-trigger = ["control-rs-ets/"]
 timeout_secs = 19800
 description = "Mutation testing: control-rs-ets/src/util.rs"
