@@ -79,6 +79,11 @@ parameter mutation.
 - **C-2 - Bounded Flash and RAM Footprint**: The target executive implementation
   (excluding test payloads) must operate within the Flash and RAM ceilings
   specified in §7, with test suite descriptors residing in Flash ROM.
+- **C-3 - Polling-Capable Fault Transport**: `HostComms` implementations used with
+  `handle_failure` or `handle_exception` must support polling `read` and `write`
+  after `disable_interrupts_permanently()` (or switch to polling in
+  `close_on_failure`) so cooperative `Command::TryReset` does not deadlock
+  interrupt-driven transports.
 
 ---
 
@@ -507,7 +512,7 @@ pub struct BoardInfo {
 impl BoardInfo {
     pub const fn derive_fpu_flags() -> u8 {
         let single = u8::from(cfg!(target_abi = "eabihf") || cfg!(target_feature = "f"));
-        let double = u8::from(cfg!(target_feature = "d"));
+        let double = u8::from(cfg!(any(target_feature = "d", target_feature = "fp64")));
         single | (double << 1)
     }
 }
@@ -603,8 +608,9 @@ and adds no third-party crates beyond those declared in
 | VC-8.1    | NFR-1       | `libtest` | `control_rs_ets::server::tests::test_server_run_test`                                      | Indirect case dispatch via function pointer introduces low latency                                                                                                                                                                                                                       |
 | VC-9.1    | NFR-2       | `libtest` | `control_rs_ets::server::tests::log_timestamps_are_in_nanoseconds`                         | Diagnostic error logs and execution metrics derive timestamps and durations with nanosecond resolution                                                                                                                                                                                   |
 | VC-10.1   | NFR-3       | `libtest` | `control_rs_ets::util::tests::the_buffer_writer_fills_its_buffer_exactly_and_refuses_more` | Formatting and logging operate with zero dynamic heap allocations on hot path                                                                                                                                                                                                            |
-| VC-11.1   | C-1         | `gate`    | `build`                                                                                    | `control-rs-ets` compiles cleanly for bare-metal targets under `#![no_std]`                                                                                                                                                                                                              |
+| VC-11.1   | C-1         | `gate`    | `virtual-ets`                                                                              | `control-rs-ets` compiles cleanly for bare-metal targets under `#![no_std]`                                                                                                                                                                                                              |
 | VC-12.1   | C-2         | `libtest` | `control_rs_ets::tests::test_flash_descriptor_sizes`                                       | Descriptors and runtime state structures reside within bounded memory footprints                                                                                                                                                                                                         |
+| VC-13.1   | C-3         | `libtest` | `control_rs_ets::util::tests::test_handle_failure_disables_interrupts_before_poll`         | `handle_failure` invokes `disable_interrupts_permanently()` before polling for `Command::TryReset` and invokes `close_on_failure()` when transport is disabled; C-3 holds iff this condition holds                                                                                     |
 
 #### 6.2 Acceptance
 

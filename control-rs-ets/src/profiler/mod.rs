@@ -201,18 +201,21 @@ pub trait CPUProfiler {
     ///
     /// # Safety
     /// * `sp` must represent the active stack pointer and `get_stack_end()` must
-    ///   return the lower bound of the valid writable stack allocation.
+    ///   return the lower bound of the valid writable stack allocation;
+    ///   unaligned bounds are clamped inward to 4-byte boundaries.
     /// * Bare-metal target overrides must be `#[inline(always)]` and use
     ///   `options(nostack)` inline assembly so no stack frame is pushed below
     ///   `sp`.
     #[inline(always)]
     unsafe fn paint_stack(&self, sp: usize) {
-        let stack_end_ptr = self.get_stack_end();
-        if sp > stack_end_ptr {
+        let stack_end_ptr = self.get_stack_end().saturating_add(3) & !0x3;
+        let aligned_sp = sp & !0x3;
+        if aligned_sp > stack_end_ptr {
             let mut ptr = stack_end_ptr as *mut u32;
-            let limit_ptr = sp as *mut u32;
+            let limit_ptr = aligned_sp as *mut u32;
             while ptr < limit_ptr {
-                // SAFETY: Caller guarantees `[stack_end_ptr, sp)` is valid unused stack memory.
+                // SAFETY: Caller guarantees `[stack_end_ptr, sp)` is valid unused stack memory,
+                // and bounds are clamped inward to 4-byte aligned addresses.
                 unsafe {
                     core::ptr::write_volatile(ptr, 0xCDCD_CDCD);
                     ptr = ptr.add(1);
@@ -874,5 +877,69 @@ mod tests {
         assert_eq!(p.sample_raw(|| {}), (40, 90, 700, 1_900));
         assert_eq!(p.order.get(), [2, 3, 3, 2, 0, 0, 0]);
         assert_eq!(p.get_nanos(), 700);
+    }
+
+    #[test]
+    fn test_paint_stack_unaligned_and_degenerate_bounds() {
+        type GuardWords = core::cell::UnsafeCell<[u32; 8]>;
+
+        struct GuardProfiler {
+            buf: GuardWords,
+            start_offset: Cell<usize>,
+        }
+
+        impl CPUProfiler for GuardProfiler {
+            type Cycles = u32;
+            type Timestamp = u64;
+
+            fn disable_interrupts<F: FnOnce() -> R, R>(&self, f: F) -> R {
+                f()
+            }
+            fn elapsed_nanos(&self, _: u64, _: u64) -> u64 {
+                0
+            }
+            fn exit(&self) -> ! {
+                panic!("exit")
+            }
+            fn get_cycles(&self) -> u32 {
+                0
+            }
+            fn get_sp(&self) -> usize {
+                0
+            }
+            fn get_stack_end(&self) -> usize {
+                self.buf.get() as usize + self.start_offset.get()
+            }
+            fn read_timestamp(&self) -> u64 {
+                0
+            }
+            fn reset(&self) -> ! {
+                panic!("reset")
+            }
+        }
+
+        let p = GuardProfiler {
+            buf: core::cell::UnsafeCell::new([0xAAAA_AAAA; 8]),
+            start_offset: Cell::new(1),
+        };
+        let base = p.buf.get() as usize;
+
+        // Degenerate ranges (`sp < stack_end`, `sp == stack_end`, sub-word) are no-ops.
+        for sp_off in [0_usize, 1, 3] {
+            // SAFETY: `[base + 1, base + sp_off)` is within `p.buf`.
+            unsafe { p.paint_stack(base + sp_off) };
+            // SAFETY: No concurrent access to `p.buf`.
+            let words = unsafe { *p.buf.get() };
+            assert_eq!(words, [0xAAAA_AAAA; 8]);
+        }
+
+        // Unaligned bounds clamp inward: `[base + 1, base + 30)` -> `[base + 4, base + 28)`.
+        // SAFETY: `[base + 1, base + 30)` lies inside the 32-byte `p.buf`.
+        unsafe { p.paint_stack(base + 30) };
+        // SAFETY: No concurrent access to `p.buf`.
+        let words = unsafe { *p.buf.get() };
+        assert_eq!(words[0], 0xAAAA_AAAA);
+        assert_eq!(words[1..7], [0xCDCD_CDCD; 6]);
+        assert_eq!(words[7], 0xAAAA_AAAA);
     }
 }

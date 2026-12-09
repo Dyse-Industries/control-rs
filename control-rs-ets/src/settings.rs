@@ -52,13 +52,21 @@ use core::cell::UnsafeCell;
 #[cfg(target_has_atomic = "8")]
 use core::sync::atomic::{AtomicU8, Ordering};
 
-/// Initial packed state for [`TripleBuffer`]: `read = 0`, `back = 1`, `write = 2`, `dirty = 0`.
+/// Initial packed state for [`TripleBuffer`]: `read = 0`, `back = 1` (`write = 2` implied), `dirty = 0`.
 #[cfg(target_has_atomic = "8")]
-const INITIAL_STATE: u8 = (1_u8 << 2).wrapping_add(2_u8 << 4);
+const INITIAL_STATE: u8 = 1_u8 << 2;
 
 /// Dirty flag bit in [`TripleBuffer`] state byte.
 #[cfg(target_has_atomic = "8")]
-const DIRTY_BIT: u8 = 1 << 6;
+const DIRTY_BIT: u8 = 1 << 4;
+
+/// Reader lock bit in [`TripleBuffer`] state byte.
+#[cfg(target_has_atomic = "8")]
+const READER_LOCK: u8 = 1 << 5;
+
+/// Writer lock bit in [`TripleBuffer`] state byte.
+#[cfg(target_has_atomic = "8")]
+const WRITER_LOCK: u8 = 1 << 6;
 
 /// Result of a setting mutation operation.
 ///
@@ -175,8 +183,9 @@ pub struct TripleBuffer<T: Copy> {
     value: UnsafeCell<T>,
 }
 
-// SAFETY: `TripleBuffer` coordinates slot access via atomic index transitions
-// (`target_has_atomic = "8"`) or single-core sequential execution (`ARMv6-M`).
+// SAFETY: On `target_has_atomic = "8"`, `READER_LOCK` and `WRITER_LOCK` in `state`
+// serialize concurrent readers and writers while `state` swaps disjoint buffer slots.
+// On ARM targets without 8-bit atomics, access runs inside a critical section.
 unsafe impl<T: Copy + Send> Sync for TripleBuffer<T> {}
 
 impl<T: Copy> TripleBuffer<T> {
@@ -242,30 +251,43 @@ impl<T: Copy> TripleBuffer<T> {
         #[cfg(target_has_atomic = "8")]
         {
             let mut cur = self.state.load(Ordering::Acquire);
-            while (cur & DIRTY_BIT) != 0 {
-                let r = cur & 0b11;
-                let b = (cur >> 2) & 0b11;
-                let w = (cur >> 4) & 0b11;
-                let next = b.wrapping_add(r << 2).wrapping_add(w << 4);
+            let read_idx = loop {
+                if (cur & READER_LOCK) != 0 {
+                    core::hint::spin_loop();
+                    cur = self.state.load(Ordering::Acquire);
+                    continue;
+                }
+                let next = if (cur & DIRTY_BIT) != 0 {
+                    let r = cur & 0b11;
+                    let b = (cur >> 2) & 0b11;
+                    b | (r << 2) | (cur & WRITER_LOCK) | READER_LOCK
+                } else {
+                    cur | READER_LOCK
+                };
                 match self.state.compare_exchange_weak(
                     cur,
                     next,
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 ) {
-                    Ok(_) => {
-                        cur = next;
-                        break;
-                    }
+                    Ok(_) => break usize::from(next & 0b11),
                     Err(actual) => cur = actual,
                 }
-            }
-            let read_idx = usize::from(cur & 0b11);
+            };
             let cell = self.buffers.get(read_idx).unwrap_or(&self.buffers[0]);
-            // SAFETY: `read_idx` is owned by the reader and disjoint from `write_idx`.
-            unsafe { *cell.get() }
+            // SAFETY: `READER_LOCK` serializes readers and `read_idx` is disjoint from `write_idx`.
+            let val = unsafe { *cell.get() };
+            self.state.fetch_and(!READER_LOCK, Ordering::Release);
+            val
         }
-        #[cfg(not(target_has_atomic = "8"))]
+        #[cfg(all(not(target_has_atomic = "8"), target_arch = "arm"))]
+        {
+            cortex_m::interrupt::free(|_| {
+                // SAFETY: Interrupts are disabled for this single-core critical section.
+                unsafe { *self.value.get() }
+            })
+        }
+        #[cfg(all(not(target_has_atomic = "8"), not(target_arch = "arm")))]
         {
             // SAFETY: Single-slot fallback on non-atomic targets reads the initialized cell.
             unsafe { *self.value.get() }
@@ -296,21 +318,33 @@ impl<T: Copy> TripleBuffer<T> {
         #[cfg(target_has_atomic = "8")]
         {
             let mut cur = self.state.load(Ordering::Acquire);
-            let write_idx = usize::from((cur >> 4) & 0b11);
+            while (cur & WRITER_LOCK) != 0
+                || self
+                    .state
+                    .compare_exchange_weak(
+                        cur,
+                        cur | WRITER_LOCK,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    )
+                    .is_err()
+            {
+                core::hint::spin_loop();
+                cur = self.state.load(Ordering::Acquire);
+            }
+            cur |= WRITER_LOCK;
+            let write_idx = usize::from(
+                3_u8.saturating_sub(cur & 0b11)
+                    .saturating_sub((cur >> 2) & 0b11),
+            );
             if let Some(cell) = self.buffers.get(write_idx) {
-                // SAFETY: `write_idx` is owned exclusively by the writer until swapped below.
-                unsafe {
-                    *cell.get() = value;
-                }
+                // SAFETY: `WRITER_LOCK` serializes writers and `write_idx` is disjoint until swapped.
+                unsafe { *cell.get() = value };
             }
             loop {
-                let r = cur & 0b11;
-                let b = (cur >> 2) & 0b11;
-                let w = (cur >> 4) & 0b11;
-                let next = r
-                    .wrapping_add(w << 2)
-                    .wrapping_add(b << 4)
-                    .wrapping_add(DIRTY_BIT);
+                let (r, b) = (cur & 0b11, (cur >> 2) & 0b11);
+                let w = 3_u8.saturating_sub(r).saturating_sub(b);
+                let next = r | (w << 2) | DIRTY_BIT | (cur & READER_LOCK);
                 match self.state.compare_exchange_weak(
                     cur,
                     next,
@@ -322,12 +356,17 @@ impl<T: Copy> TripleBuffer<T> {
                 }
             }
         }
-        #[cfg(not(target_has_atomic = "8"))]
+        #[cfg(all(not(target_has_atomic = "8"), target_arch = "arm"))]
+        {
+            cortex_m::interrupt::free(|_| {
+                // SAFETY: Interrupts are disabled for this single-core critical section.
+                unsafe { *self.value.get() = value };
+            });
+        }
+        #[cfg(all(not(target_has_atomic = "8"), not(target_arch = "arm")))]
         {
             // SAFETY: Single-slot fallback on non-atomic targets updates the cell directly.
-            unsafe {
-                *self.value.get() = value;
-            }
+            unsafe { *self.value.get() = value };
         }
     }
 }
@@ -589,7 +628,9 @@ mod tests {
             {
                 let s = buf.state.load(core::sync::atomic::Ordering::Relaxed);
                 assert_ne!(s & super::DIRTY_BIT, 0);
-                let (r, b, w) = (s & 0b11, (s >> 2) & 0b11, (s >> 4) & 0b11);
+                assert_eq!(s & (super::READER_LOCK | super::WRITER_LOCK), 0);
+                let (r, b) = (s & 0b11, (s >> 2) & 0b11);
+                let w = 3_u8.saturating_sub(r).saturating_sub(b);
                 assert!(r < 3 && b < 3 && w < 3);
                 assert!(r != b && b != w && r != w);
             }
@@ -598,10 +639,42 @@ mod tests {
             {
                 let s = buf.state.load(core::sync::atomic::Ordering::Relaxed);
                 assert_eq!(s & super::DIRTY_BIT, 0);
-                let (r, b, w) = (s & 0b11, (s >> 2) & 0b11, (s >> 4) & 0b11);
+                assert_eq!(s & (super::READER_LOCK | super::WRITER_LOCK), 0);
+                let (r, b) = (s & 0b11, (s >> 2) & 0b11);
+                let w = 3_u8.saturating_sub(r).saturating_sub(b);
                 assert!(r < 3 && b < 3 && w < 3);
                 assert!(r != b && b != w && r != w);
             }
         }
+    }
+
+    #[cfg(target_has_atomic = "8")]
+    #[test]
+    fn test_triple_buffer_concurrent_access() {
+        let buf = TripleBuffer::new(0_u64);
+        let buf_ref = &buf;
+        std::thread::scope(|scope| {
+            for writer_id in 1_u64..=2 {
+                scope.spawn(move || {
+                    for iter in 0_u64..200 {
+                        let half = (writer_id << 16) | iter;
+                        buf_ref.set((half << 32) | half);
+                    }
+                });
+            }
+            for _ in 0..2 {
+                scope.spawn(move || {
+                    for _ in 0..200 {
+                        let v = buf_ref.get();
+                        let hi = v >> 32;
+                        let lo = v & 0xFFFF_FFFF;
+                        assert_eq!(
+                            hi, lo,
+                            "observed torn TripleBuffer<u64> read: {v:#x}"
+                        );
+                    }
+                });
+            }
+        });
     }
 }

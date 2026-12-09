@@ -23,8 +23,7 @@ postcard = { version = "1.0", default-features = false, features = ["alloc"] }
 control-rs-macros = { path = "../control-rs-macros" }
 
 [features]
-default = ["stack-paint", "diagnostics"]
-stack-paint = []
+default = ["diagnostics"]
 diagnostics = []
 diagnostics-fault = ["diagnostics"]
 

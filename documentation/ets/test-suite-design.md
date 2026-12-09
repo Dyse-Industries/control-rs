@@ -90,6 +90,11 @@ run, measured and reported is specified in the lead ETS design
   Cortex-M (`ARMv6-M`, `ARMv7-M`, `ARMv8-M`) and RISC-V (`RV32`, `RV64`) targets
   (conforms to [embedded-test-server-design.md](embedded-test-server-design.md)
   C-1).
+- **C-4 - `TripleBuffer<T>` concurrent access soundness**: `TripleBuffer<T>::get`
+  and `TripleBuffer<T>::set` must be data-race-free under concurrent multi-reader
+  and multi-writer access on `target_has_atomic = "8"` (within
+  `3 * size_of::<T>() + 1` bytes rounded up to `align_of::<T>()`), and
+  interrupt-safe on ARMv6-M (`not(target_has_atomic = "8")`).
 
 ---
 
@@ -491,6 +496,7 @@ static SUITE_PTR: &SuiteDescriptor = &SUITE;
 | VC-10.1   | C-1         | `gate`    | `clippy`                                                                  | The `clippy` quality gate passes, enforcing `#![no_std]` and zero dynamic heap allocation; C-1 holds iff this condition holds                                                |
 | VC-11.1   | C-2         | `gate`    | `clippy`                                                                  | The codebase contains zero occurrences of `static mut`; C-2 holds iff this condition holds                                                                                   |
 | VC-12.1   | C-3         | `gate`    | `build`                                                                   | The test suite framework compiles across Cortex-M (v6-M, v7-M, v8-M) and RISC-V targets; C-3 holds iff this condition holds                                                  |
+| VC-13.1   | C-4         | `libtest` | `control_rs_ets::settings::tests::test_triple_buffer_concurrent_access`   | Multi-writer and multi-reader threads on `TripleBuffer<u64>` produce zero torn reads and zero data races; C-4 holds iff this condition holds                                 |
 
 #### 6.2 Acceptance
 
