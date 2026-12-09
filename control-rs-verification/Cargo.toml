@@ -14,7 +14,7 @@ workspace = true
 
 [dependencies]
 control-rs = { path = ".." }
-hdf5-pure = "0.46"
+hdf5-pure = "0.48"
 
 [[bin]]
 name = "validate"
