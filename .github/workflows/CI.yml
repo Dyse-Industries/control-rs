@@ -187,6 +187,23 @@ jobs:
           path: target/ci-artifacts/
           retention-days: 30
 
+  subprograms:
+    name: Subprogram Examples
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf, riscv32imac-unknown-none-elf
+
+      - name: Check Subprogram Backends
+        run: |
+          for dir in examples/subprograms/aarch64 examples/subprograms/x86_64 examples/subprograms/thumbv7em examples/subprograms/riscv32imac; do
+            echo "Checking $dir"
+            (cd "$dir" && cargo check)
+          done
+
   # ============================================================================
   # Exclusive gate: teensy41-ets (Teensy 4.1 hardware artifact verification)
   # ============================================================================
