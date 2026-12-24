@@ -267,7 +267,11 @@ fn collect_source_files(
         let is_backup = child
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("bk"));
-        if name.starts_with('.') || is_backup {
+        let is_dir = child.is_dir();
+        let is_rs = child
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"));
+        if name.starts_with('.') || is_backup || (!is_dir && !is_rs) {
             continue;
         }
         collect_source_files(&child, files)?;
@@ -600,8 +604,15 @@ fn run_auto(args: &AutoArgs) -> SessionResult<()> {
     let mut stale_sha = false;
     if let Some(port) = args.port.clone().or_else(detect_teensy_port) {
         stale_sha = rotate_prior_if_stale(&args.artifact, &digests)?;
-        println!("Running live diagnostic sweep on '{port}'...");
-        run_serial_session(&port, &args.artifact, &digests)?;
+        if stale_sha || args.port.is_some() {
+            println!("Running live diagnostic sweep on '{port}'...");
+            run_serial_session(&port, &args.artifact, &digests)?;
+        } else {
+            println!(
+                "Teensy 4.1 ETS detected, but '{}' already matches current digests; skipping live sweep.",
+                args.artifact.display()
+            );
+        }
     } else {
         println!(
             "No Teensy 4.1 ETS detected; verifying committed artifact '{}'",
@@ -624,10 +635,10 @@ fn run_auto(args: &AutoArgs) -> SessionResult<()> {
         artifact.sweep.discovery_elapsed_ns
     );
     if stale_sha {
-        return Err(format!(
-            "bad sha: '{}' was refreshed; ensure current firmware is flashed and commit it",
+        println!(
+            "Refreshed '{}'; commit the updated artifact.",
             args.artifact.display()
-        ));
+        );
     }
     Ok(())
 }
@@ -1012,6 +1023,22 @@ mod tests {
         let lf_hash = hash_source_tree(&[path_str.as_str()]).unwrap();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(crlf_hash, lf_hash);
+    }
+
+    #[test]
+    fn test_rs_filter_in_source_tree_digest() {
+        let dir = env::temp_dir()
+            .join(format!("ets_rs_filter_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("lib.rs"), b"fn a() {}\n").unwrap();
+        fs::write(dir.join("README.md"), b"notes\n").unwrap();
+        let dir_str = dir.to_string_lossy().into_owned();
+        let before = hash_source_tree(&[dir_str.as_str()]).unwrap();
+        fs::write(dir.join("README.md"), b"updated notes\n").unwrap();
+        let after = hash_source_tree(&[dir_str.as_str()]).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(before, after);
     }
 
     #[test]

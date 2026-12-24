@@ -57,6 +57,7 @@
 .agents/
 .claude/
 .cursor/
+.junie/
 
 # Vale styles downloaded packages (preserve project vocabularies)
 .vale/styles/*
