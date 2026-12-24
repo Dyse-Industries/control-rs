@@ -3,9 +3,9 @@
 `control-rs` is a `#![no_std]` Rust library for numerical modeling, control
 synthesis and real-time execution.
 
-Alongside the control theory, it provides the on-target test server and
-verification harness to prove your controllers work on real silicon as well as in
-simulation.
+Alongside the control theory, this workspace provides an on-target test
+server and verification harness to ensure implementations meet their
+requirements.
 
 ---
 
