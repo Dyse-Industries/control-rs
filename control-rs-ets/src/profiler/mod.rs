@@ -539,11 +539,12 @@ mod tests {
 
     use super::*;
 
-    struct TestProfiler {
-        stack: [u32; 64],
-    }
-
     type StepOrder = [u8; 7];
+    type TestStack = core::cell::UnsafeCell<[u32; 64]>;
+
+    struct TestProfiler {
+        stack: TestStack,
+    }
 
     struct OrderTraceProfiler {
         cycles: [u64; 2],
@@ -561,11 +562,13 @@ mod tests {
 
     impl TestProfiler {
         const fn new() -> Self {
-            Self { stack: [0; 64] }
+            Self {
+                stack: core::cell::UnsafeCell::new([0; 64]),
+            }
         }
 
         fn write_stack(&mut self, index: usize, val: u32) {
-            if let Some(slot) = self.stack.get_mut(index) {
+            if let Some(slot) = self.stack.get_mut().get_mut(index) {
                 *slot = val;
             }
         }
@@ -584,11 +587,11 @@ mod tests {
         }
 
         fn get_sp(&self) -> usize {
-            core::ptr::addr_of!(self.stack[48]) as usize
+            self.stack.get().cast::<u32>().wrapping_add(48) as usize
         }
 
         fn get_stack_end(&self) -> usize {
-            core::ptr::addr_of!(self.stack[0]) as usize
+            self.stack.get() as usize
         }
 
         fn read_timestamp(&self) -> u64 {
@@ -695,8 +698,8 @@ mod tests {
         unsafe {
             profiler.paint_stack(sp);
         }
-        assert_eq!(profiler.stack[48], 0x1122_3344);
-        assert_eq!(profiler.stack[49], 0x5566_7788);
+        assert_eq!(profiler.stack.get_mut()[48], 0x1122_3344);
+        assert_eq!(profiler.stack.get_mut()[49], 0x5566_7788);
         let peak = unsafe { profiler.read_stack_peak(sp) };
         assert_eq!(peak, 0);
         profiler.write_stack(47, 0);
