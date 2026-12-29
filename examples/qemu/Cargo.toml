@@ -5,8 +5,8 @@ edition = "2024"
 
 [dependencies]
 control-rs = { path = "../.." }
-control-rs-ets = { path = "../../control-rs-ets", default-features = false, features = ["stack-paint"] }
-control-rs-macros = { path = "../../control-rs-macros" }
+control-rs-ets = { path = "../../control-rs-ets", version = "0.1.0", default-features = false }
+control-rs-macros = { path = "../../control-rs-macros", version = "0.1.0" }
 
 [features]
 default = ["diagnostics", "user-suites"]

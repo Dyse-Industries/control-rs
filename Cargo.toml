@@ -10,13 +10,18 @@ categories = ["embedded", "science", "no-std"]
 keywords = ["control", "robotics", "firmware", "autonomy"]
 readme = "README.md"
 exclude = [
+    ".cargo/",
+    ".github/",
+    ".idea/",
+    ".junie/",
+    ".vale/",
+    ".vale.ini",
     "documentation/",
     "examples/diagnostic_session/",
     "examples/qemu/",
     "examples/teensy4/",
     "examples/subprograms/",
     "ci-report.md",
-    ".cargo/clippy-allow-baseline.txt",
     "ets-results.json",
     "tarpaulin-report.*",
 ]
